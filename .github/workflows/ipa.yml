@@ -134,24 +134,28 @@ jobs:
             echo "::warning title=Watch app not included::watchOS build did not run"
           fi
 
+      # Two IPAs: the main one has no Watch app, because SideStore, AltStore and
+      # iloader rename the app's bundle ID without updating the watch app's
+      # WKCompanionAppBundleIdentifier, so iOS refuses the install. The -watch
+      # IPA embeds the Apple Watch touchpad for signers that handle watch apps
+      # (Sideloadly, a developer account in Xcode).
       - name: Package IPA
         run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
           mkdir -p out/Payload
           cp -R build/Build/Products/Release-iphoneos/Moonlight.app out/Payload/
+          (cd out && zip -qry "../Moonlight-Fold-${SHORT_SHA}-unsigned.ipa" Payload)
           WAPP=build-watch/Products/Release-watchos/MoonlightWatch.app
           if [ -d "$WAPP" ]; then
             mkdir -p out/Payload/Moonlight.app/Watch
             cp -R "$WAPP" out/Payload/Moonlight.app/Watch/
-            echo "::notice title=Watch app::Embedded in Moonlight.app/Watch"
+            (cd out && zip -qry "../Moonlight-Fold-${SHORT_SHA}-watch-unsigned.ipa" Payload)
+            echo "::notice title=Watch app::Moonlight-Fold-${SHORT_SHA}-watch-unsigned.ipa has the watch app (Sideloadly); the plain IPA has none (SideStore/AltStore)"
           fi
-          cd out
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          zip -qry "../Moonlight-Fold-${SHORT_SHA}-unsigned.ipa" Payload
-          cd ..
           ls -lh *.ipa
           APP=build/Build/Products/Release-iphoneos/Moonlight.app
           info=$(printf "IPA %s | binary %s bytes | bundle %s | min iOS %s | SDK %s | Xcode %s" \
-            "$(ls *.ipa)" "$(stat -f %z "$APP/Moonlight")" \
+            "$(ls *.ipa | tr '\n' ' ')" "$(stat -f %z "$APP/Moonlight")" \
             "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" \
             "$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$APP/Info.plist")" \
             "$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$APP/Info.plist")" \
@@ -207,4 +211,4 @@ jobs:
           gh release create "$TAG" *.ipa \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Moonlight Fold (latest build)" \
-            --notes "Automatic unsigned build of the fold branch at ${GITHUB_SHA::7}. Sideload the .ipa with Sideloadly."
+            --notes "Automatic unsigned build of the fold branch at ${GITHUB_SHA::7}. Use Moonlight-Fold-*-unsigned.ipa with SideStore/AltStore, or Moonlight-Fold-*-watch-unsigned.ipa (includes the Apple Watch touchpad) with Sideloadly."
