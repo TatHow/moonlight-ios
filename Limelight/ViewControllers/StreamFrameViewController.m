@@ -15,6 +15,7 @@
 #import "HttpManager.h"
 #import "FoldDisplayMatch.h"
 #import "../Input/FoldKeyboard.h"
+#import "../Input/WatchTouchpadBridge.h"
 
 #import <AVFoundation/AVFoundation.h>
 
@@ -570,7 +571,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     // Only cleanup when we're being destroyed
     if (parent == nil) {
         _reconfiguring = NO;
-        _streamActive = NO;
+        _streamActive = NO; WATCH_SET_STREAMING(NO);
         [_resizeTimer invalidate];
         _resizeTimer = nil;
         [_streamView foldSetOnScreenControls:OnScreenControlsLevelOff];
@@ -1001,7 +1002,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     if (_backgroundPaused) {
         return;
     }
-    _streamActive = NO;
+    _streamActive = NO; WATCH_SET_STREAMING(NO);
     _reconfiguring = YES;
     [_resizeTimer invalidate];
     _resizeTimer = nil;
@@ -1021,7 +1022,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 - (void) connectionStarted {
     Log(LOG_I, @"Connection started");
     dispatch_async(dispatch_get_main_queue(), ^{
-        self->_streamActive = YES;
+        self->_streamActive = YES; WATCH_SET_STREAMING(YES);
         self->_reconfiguring = NO;
         
         // A new connection starts out OKAY and only reports changes, so a
@@ -1178,7 +1179,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
             (self->_inBackground || CACurrentMediaTime() - self->_foregroundedAt < 8)) {
             // Dropped because iOS suspended us: reconnect quietly instead of an error
             Log(LOG_I, @"Connection dropped around backgrounding, will reconnect");
-            self->_streamActive = NO;
+            self->_streamActive = NO; WATCH_SET_STREAMING(NO);
             self->_reconfiguring = YES;
             [self->_statsUpdateTimer invalidate];
             self->_statsUpdateTimer = nil;
@@ -1652,7 +1653,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     
     Log(LOG_I, @"Match display: restarting stream at %dx%d (was %dx%d)", width, height, self.streamConfig.width, self.streamConfig.height);
     
-    _streamActive = NO;
+    _streamActive = NO; WATCH_SET_STREAMING(NO);
     _reconfiguring = YES;
     
     [_statsUpdateTimer invalidate];
