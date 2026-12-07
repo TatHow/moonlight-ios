@@ -84,10 +84,65 @@ jobs:
             echo "::error title=Build errors::${msg}"
           fi
 
+      # Apple Watch touchpad companion (MoonlightWatch/). Built separately for
+      # watchOS and embedded in Moonlight.app/Watch, so the iPhone project file
+      # stays untouched. If it fails, the iPhone IPA still ships without it.
+      - name: Build Apple Watch app
+        id: watch
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          if ! xcodebuild -showsdks | grep -q watchos; then
+            xcodebuild -downloadPlatform watchOS
+          fi
+          APP=build/Build/Products/Release-iphoneos/Moonlight.app
+          VER=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")
+          xcodebuild \
+            -project MoonlightWatch/MoonlightWatch.xcodeproj \
+            -target MoonlightWatch \
+            -configuration Release \
+            -sdk watchos \
+            SYMROOT="$PWD/build-watch/Products" \
+            OBJROOT="$PWD/build-watch/Intermediates" \
+            COMPANION_BUNDLE_ID="$BUNDLE_ID" \
+            MARKETING_VERSION="$VER" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee watch-build.log | grep -E "error:|\*\* BUILD" || true
+          WAPP=build-watch/Products/Release-watchos/MoonlightWatch.app
+          test -d "$WAPP"
+          info=$(printf "bundle %s | companion %s | version %s (%s) | archs %s" \
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$WAPP/Info.plist")" \
+            "$(/usr/libexec/PlistBuddy -c 'Print WKCompanionAppBundleIdentifier' "$WAPP/Info.plist")" \
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$WAPP/Info.plist")" \
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$WAPP/Info.plist")" \
+            "$(lipo -archs "$WAPP/MoonlightWatch")")
+          echo "::notice title=Watch app::$info"
+
+      - name: Report watch build errors
+        if: steps.watch.outcome == 'failure'
+        run: |
+          if [ -f watch-build.log ]; then
+            msg=$( (grep -E "error:|\*\* BUILD" watch-build.log || tail -n 40 watch-build.log) | tail -n 60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::warning title=Watch app not included::${msg}"
+          else
+            echo "::warning title=Watch app not included::watchOS build did not run"
+          fi
+
       - name: Package IPA
         run: |
           mkdir -p out/Payload
           cp -R build/Build/Products/Release-iphoneos/Moonlight.app out/Payload/
+          WAPP=build-watch/Products/Release-watchos/MoonlightWatch.app
+          if [ -d "$WAPP" ]; then
+            mkdir -p out/Payload/Moonlight.app/Watch
+            cp -R "$WAPP" out/Payload/Moonlight.app/Watch/
+            echo "::notice title=Watch app::Embedded in Moonlight.app/Watch"
+          fi
           cd out
           SHORT_SHA=$(git rev-parse --short HEAD)
           zip -qry "../Moonlight-Fold-${SHORT_SHA}-unsigned.ipa" Payload
@@ -114,7 +169,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: build.log
+          path: |
+            build.log
+            watch-build.log
           if-no-files-found: ignore
 
       # Rolling pre-release so the latest IPA has a direct download link

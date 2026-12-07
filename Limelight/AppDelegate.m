@@ -7,6 +7,7 @@
 //
 
 #import "AppDelegate.h"
+#import "Input/WatchTouchpadBridgeImpl.h"
 
 #if !TARGET_OS_TV
 // iOS 27 requires the UIScene lifecycle for apps built with its SDK (apps that
@@ -65,6 +66,10 @@ static NSString* DB_NAME = @"Limelight_iOS.sqlite";
     if (shortcut != nil) {
         _pcUuidToLoad = (NSString*)[shortcut.userInfo objectForKey:@"UUID"];
     }
+#endif
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+    // Apple Watch touchpad companion
+    [WatchTouchpadBridge start];
 #endif
     return YES;
 }
