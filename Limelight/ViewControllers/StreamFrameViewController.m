@@ -308,6 +308,11 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     BOOL _userIsInteracting;
     CGSize _keyboardSize;
 
+    // On-screen keyboard: the stream slides up so the spot being typed into
+    // stays visible above it, like a handheld PC (_foldKeyboardFrame is in
+    // self.view's coordinates, empty when the keyboard is away)
+    CGRect _foldKeyboardFrame;
+
     // Match display: restart the stream at the view's size when it changes
     CGSize _lastLayoutSize;
     NSTimer *_resizeTimer;
@@ -492,6 +497,26 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
                                                  name:kFoldTouchModeChangedNotification
                                                object:nil];
 
+#if !TARGET_OS_TV
+    _foldKeyboardFrame = CGRectZero;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(foldKeyboardWillChangeFrame:)
+                                                 name:UIKeyboardWillChangeFrameNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(foldKeyboardWillHide:)
+                                                 name:UIKeyboardWillHideNotification
+                                               object:nil];
+    __weak typeof(self) weakFocusSelf = self;
+    _streamView.foldFocusChanged = ^{
+        typeof(self) strongSelf = weakFocusSelf;
+        if (strongSelf != nil && !CGRectIsEmpty(strongSelf->_foldKeyboardFrame)) {
+            // Tapped another text box while typing: slide to it
+            [strongSelf foldAnimateKeyboardShiftWithDuration:0.25 curve:UIViewAnimationCurveEaseInOut];
+        }
+    };
+#endif
+
     _clipboardChangeCount = -1;
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(foldSendClipboardRequested:)
@@ -563,6 +588,81 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         [[NSNotificationCenter defaultCenter] removeObserver:self];
     }
 }
+
+#if !TARGET_OS_TV
+- (void)foldKeyboardWillChangeFrame:(NSNotification *)notification {
+    NSDictionary* info = notification.userInfo;
+    CGRect end = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    // The keyboard frame is in screen coordinates, same as our full-screen window's
+    CGRect frame = [self.view convertRect:end fromView:nil];
+    CGRect bounds = self.view.bounds;
+    // Only a keyboard docked to the bottom edge pushes the stream up; a
+    // floating or undocked iPad keyboard, or one sliding away, doesn't
+    if (CGRectIsEmpty(frame) || CGRectGetMinY(frame) >= CGRectGetMaxY(bounds) - 1 ||
+        fabs(CGRectGetMaxY(frame) - CGRectGetMaxY(bounds)) > 2) {
+        frame = CGRectZero;
+    }
+    if (CGRectEqualToRect(frame, _foldKeyboardFrame)) {
+        return;
+    }
+    _foldKeyboardFrame = frame;
+    [self foldAnimateKeyboardShiftWithDuration:[info[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
+                                         curve:(UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue]];
+}
+
+- (void)foldKeyboardWillHide:(NSNotification *)notification {
+    if (CGRectIsEmpty(_foldKeyboardFrame)) {
+        return;
+    }
+    _foldKeyboardFrame = CGRectZero;
+    NSDictionary* info = notification.userInfo;
+    [self foldAnimateKeyboardShiftWithDuration:[info[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
+                                         curve:(UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue]];
+}
+
+- (void)foldAnimateKeyboardShiftWithDuration:(NSTimeInterval)duration curve:(UIViewAnimationCurve)curve {
+    [self.view setNeedsLayout];
+    if (duration <= 0) {
+        [self.view layoutIfNeeded];
+        return;
+    }
+    [UIView animateWithDuration:duration
+                          delay:0
+                        options:((UIViewAnimationOptions)curve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        [self.view layoutIfNeeded];
+    } completion:nil];
+}
+
+// How far to slide the stream up so the spot being typed into sits just
+// above the keyboard. Without a known spot (trackpad mode), the bottom of
+// the PC screen is brought into view, where chat and search boxes usually are.
+- (CGFloat)foldKeyboardShiftForStreamFrame:(CGRect)frame {
+    CGRect kb = _foldKeyboardFrame;
+    if (CGRectIsEmpty(kb) || !CGRectIntersectsRect(kb, frame) ||
+        self.streamConfig.width <= 0 || self.streamConfig.height <= 0) {
+        return 0;
+    }
+    // The video is aspect-fit in the frame: only its own bottom edge matters
+    CGFloat aspect = (CGFloat)self.streamConfig.width / (CGFloat)self.streamConfig.height;
+    CGFloat videoHeight = frame.size.width > frame.size.height * aspect ? frame.size.height : frame.size.width / aspect;
+    CGFloat videoTop = CGRectGetMidY(frame) - videoHeight / 2;
+    CGFloat videoBottom = videoTop + videoHeight;
+    CGFloat visibleBottom = CGRectGetMinY(kb) - 8;
+    CGFloat maxShift = videoBottom - visibleBottom;
+    if (maxShift <= 0) {
+        return 0;
+    }
+    CGFloat shift = maxShift;
+    if (_streamView.foldHasFocusPoint) {
+        CGFloat focusY = frame.origin.y + _streamView.foldFocusPoint.y * frame.size.height;
+        // Leave a little room under the line being typed (suggestions, the next line)
+        CGFloat room = MIN(72, MAX(visibleBottom - frame.origin.y, 0) * 0.25);
+        shift = focusY - (visibleBottom - room);
+    }
+    return MIN(MAX(shift, 0), maxShift);
+}
+#endif
 
 #if 0
 - (void)keyboardWillShow:(NSNotification *)notification {
@@ -1048,7 +1148,8 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     }
     [_toastLabel.layer removeAllAnimations];
     _toastLabel.text = text;
-    CGRect area = _streamView.frame;
+    // Only the part of the stream that's on screen (it slides up under the keyboard)
+    CGRect area = CGRectIntersection(_streamView.frame, self.view.bounds);
     if (CGRectIsEmpty(area)) {
         area = self.view.bounds;
     }
@@ -1617,6 +1718,9 @@ static CGRect FoldRectOutsideRail(CGRect r, CGRect rail) {
         _foldLayout = layout;
     }
     
+#if !TARGET_OS_TV
+    streamFrame = CGRectOffset(streamFrame, 0, -[self foldKeyboardShiftForStreamFrame:streamFrame]);
+#endif
     UIView* container = [self streamContainer];
     if (!CGRectEqualToRect(container.frame, streamFrame)) {
         container.frame = streamFrame;
