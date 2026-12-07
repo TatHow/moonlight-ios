@@ -59,6 +59,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     __weak ControllerSupport* foldControllerSupport;
     OnScreenControlsLevel foldOscLevel;
     id foldVirtualPad;  // FoldGamepadView
+    CGPoint foldTapStart;
+    NSTimeInterval foldTapStartTime;
     
     id<UserInteractionDelegate> interactionDelegate;
     NSTimer* interactionTimer;
@@ -343,6 +345,16 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 #endif
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    if ([[event allTouches] count] == 1) {
+        UITouch* touch = [touches anyObject];
+        foldTapStart = [touch locationInView:self];
+        foldTapStartTime = touch.timestamp;
+    }
+    else {
+        foldTapStartTime = 0;
+    }
+#endif
     if ([self handleMouseButtonEvent:BUTTON_ACTION_PRESS
                           forTouches:touches
                            withEvent:event]) {
@@ -608,6 +620,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    [self foldNoteTapForFocus:touches withEvent:event];
+#endif
     if ([self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                           forTouches:touches
                            withEvent:event]) {
@@ -670,6 +685,47 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         [pad releaseAll];
         [pad removeFromSuperview];
         foldVirtualPad = nil;
+    }
+}
+
+// A short single-finger tap (touchscreen mode), pencil tap or mouse click
+// marks where the user is about to type, e.g. a text box on the PC
+- (void) foldNoteTapForFocus:(NSSet*)touches withEvent:(UIEvent*)event {
+    if (foldTapStartTime == 0 || [[event allTouches] count] != 1 || [touches count] != 1) {
+        return;
+    }
+    UITouch* touch = [touches anyObject];
+    BOOL pointsOnScreen = touch.type == UITouchTypePencil ||
+                          [touchHandler isKindOfClass:[FoldNativeTouchHandler class]];
+    if (@available(iOS 13.4, *)) {
+        if (touch.type == UITouchTypeIndirectPointer) {
+            pointsOnScreen = YES;
+        }
+    }
+    if (!pointsOnScreen) {
+        return;
+    }
+    CGPoint end = [touch locationInView:self];
+    if (touch.timestamp - foldTapStartTime > 0.6 ||
+        hypot(end.x - foldTapStart.x, end.y - foldTapStart.y) > 24) {
+        return;
+    }
+    // Ignore taps on the on-screen gamepad
+    UIView* pad = (UIView*)foldVirtualPad;
+    if (pad != nil) {
+        UIView* hit = [pad hitTest:[self convertPoint:end toView:pad] withEvent:nil];
+        if (hit != nil && hit != pad) {
+            return;
+        }
+    }
+    CGSize size = self.bounds.size;
+    if (size.width <= 0 || size.height <= 0) {
+        return;
+    }
+    _foldFocusPoint = CGPointMake(MIN(MAX(end.x / size.width, 0), 1), MIN(MAX(end.y / size.height, 0), 1));
+    _foldHasFocusPoint = YES;
+    if (self.foldFocusChanged != nil) {
+        self.foldFocusChanged();
     }
 }
 
