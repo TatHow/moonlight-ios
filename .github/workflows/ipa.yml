@@ -15,6 +15,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 env:
   BUNDLE_ID: com.tathow.moonlightfold
@@ -160,6 +161,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: Moonlight-Fold-unsigned-ipa
           path: "*.ipa"
           if-no-files-found: error
@@ -168,11 +170,31 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: build-log
           path: |
             build.log
             watch-build.log
           if-no-files-found: ignore
+
+      # Free Actions storage: the account has a small storage quota, and when it
+      # is full, new jobs are cancelled. Artifacts already expire after 1 day;
+      # this also removes other runs' artifacts older than 6 hours and caches
+      # not used in a day. Copy any build you want to keep soon after it finishes.
+      - name: Prune old artifacts and caches
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          gh api "repos/$R/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (now - (.created_at | fromdateiso8601)) > 21600) | .id" |
+            while read -r id; do gh api -X DELETE "repos/$R/actions/artifacts/$id" && echo "deleted artifact $id"; done
+          gh api "repos/$R/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | select((now - (.last_accessed_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) > 86400) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$R/actions/caches/$id" && echo "deleted cache $id"; done
 
       # Rolling pre-release so the latest IPA has a direct download link
       - name: Publish pre-release
