@@ -313,6 +313,9 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     // stays visible above it, like a handheld PC (_foldKeyboardFrame is in
     // self.view's coordinates, empty when the keyboard is away)
     CGRect _foldKeyboardFrame;
+    BOOL _foldKeyboardVisible;
+    CGFloat _foldKeyboardShift;
+    UIView* _foldKeyboardTracker;
 
     // Match display: restart the stream at the view's size when it changes
     CGSize _lastLayoutSize;
@@ -504,10 +507,23 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
                                              selector:@selector(foldKeyboardWillHide:)
                                                  name:UIKeyboardWillHideNotification
                                                object:nil];
+    // An invisible view pinned to the keyboard's top edge, so every move of
+    // the keyboard runs a layout pass (and with it applyFoldLayout)
+    _foldKeyboardTracker = [[UIView alloc] init];
+    _foldKeyboardTracker.hidden = YES;
+    _foldKeyboardTracker.userInteractionEnabled = NO;
+    _foldKeyboardTracker.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_foldKeyboardTracker];
+    [NSLayoutConstraint activateConstraints:@[
+        [_foldKeyboardTracker.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_foldKeyboardTracker.widthAnchor constraintEqualToConstant:1],
+        [_foldKeyboardTracker.heightAnchor constraintEqualToConstant:1],
+        [_foldKeyboardTracker.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+    ]];
     __weak typeof(self) weakFocusSelf = self;
     _streamView.foldFocusChanged = ^{
         typeof(self) strongSelf = weakFocusSelf;
-        if (strongSelf != nil && !CGRectIsEmpty(strongSelf->_foldKeyboardFrame)) {
+        if (strongSelf != nil && strongSelf->_foldKeyboardVisible) {
             // Tapped another text box while typing: slide to it
             [strongSelf foldAnimateKeyboardShiftWithDuration:0.25 curve:UIViewAnimationCurveEaseInOut];
         }
@@ -590,31 +606,60 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 - (void)foldKeyboardWillChangeFrame:(NSNotification *)notification {
     NSDictionary* info = notification.userInfo;
     CGRect end = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    // The keyboard frame is in screen coordinates, same as our full-screen window's
-    CGRect frame = [self.view convertRect:end fromView:nil];
-    CGRect bounds = self.view.bounds;
-    // Only a keyboard docked to the bottom edge pushes the stream up; a
-    // floating or undocked iPad keyboard, or one sliding away, doesn't
-    if (CGRectIsEmpty(frame) || CGRectGetMinY(frame) >= CGRectGetMaxY(bounds) - 1 ||
-        fabs(CGRectGetMaxY(frame) - CGRectGetMaxY(bounds)) > 2) {
+    // The end frame is in the screen's coordinates. Convert through the
+    // screen's coordinate space, not the window's: on a large or inner
+    // screen the app's window doesn't have to start at the screen's corner.
+    UIScreen* screen = self.view.window.windowScene.screen;
+    CGRect frame = screen != nil ? [self.view convertRect:end fromCoordinateSpace:screen.coordinateSpace]
+                                 : [self.view convertRect:end fromView:nil];
+    CGRect onScreen = screen != nil ? screen.bounds : self.view.window.bounds;
+    BOOL visible = !CGRectIsEmpty(end) && CGRectGetHeight(CGRectIntersection(end, onScreen)) > 1;
+    if (!visible) {
         frame = CGRectZero;
     }
-    if (CGRectEqualToRect(frame, _foldKeyboardFrame)) {
+    Log(LOG_I, @"Keyboard frame %@ -> %@ in view %@ (guide %@)", NSStringFromCGRect(end), NSStringFromCGRect(frame),
+        NSStringFromCGRect(self.view.bounds), NSStringFromCGRect(self.view.keyboardLayoutGuide.layoutFrame));
+    if (visible == _foldKeyboardVisible && CGRectEqualToRect(frame, _foldKeyboardFrame)) {
         return;
     }
+    _foldKeyboardVisible = visible;
     _foldKeyboardFrame = frame;
     [self foldAnimateKeyboardShiftWithDuration:[info[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
                                          curve:(UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue]];
 }
 
 - (void)foldKeyboardWillHide:(NSNotification *)notification {
-    if (CGRectIsEmpty(_foldKeyboardFrame)) {
+    if (!_foldKeyboardVisible) {
         return;
     }
+    _foldKeyboardVisible = NO;
     _foldKeyboardFrame = CGRectZero;
     NSDictionary* info = notification.userInfo;
     [self foldAnimateKeyboardShiftWithDuration:[info[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
                                          curve:(UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue]];
+}
+
+// Top edge of the docked on-screen keyboard in self.view, or the bottom of
+// the view when there's none. UIKit's keyboard layout guide is the source of
+// truth (it handles windowing, the key bar and rotation); the notification's
+// frame is only used while the guide hasn't caught up yet.
+- (CGFloat)foldKeyboardTop {
+    CGRect bounds = self.view.bounds;
+    if (!_foldKeyboardVisible) {
+        return CGRectGetMaxY(bounds);
+    }
+    CGFloat top = CGRectGetMaxY(bounds);
+    CGRect guide = self.view.keyboardLayoutGuide.layoutFrame;
+    // Without a keyboard the guide still covers the home indicator strip
+    if (CGRectGetHeight(guide) > self.view.safeAreaInsets.bottom + 1) {
+        top = CGRectGetMinY(guide);
+    }
+    else if (!CGRectIsEmpty(_foldKeyboardFrame) && CGRectGetMaxY(_foldKeyboardFrame) >= CGRectGetMaxY(bounds) - 2 &&
+             CGRectGetWidth(_foldKeyboardFrame) >= CGRectGetWidth(bounds) * 0.5) {
+        // Docked to the bottom edge and wide (not the small floating iPad keyboard)
+        top = CGRectGetMinY(_foldKeyboardFrame);
+    }
+    return MAX(MIN(top, CGRectGetMaxY(bounds)), CGRectGetMinY(bounds));
 }
 
 - (void)foldAnimateKeyboardShiftWithDuration:(NSTimeInterval)duration curve:(UIViewAnimationCurve)curve {
@@ -635,9 +680,8 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 // above the keyboard. Without a known spot (trackpad mode), the bottom of
 // the PC screen is brought into view, where chat and search boxes usually are.
 - (CGFloat)foldKeyboardShiftForStreamFrame:(CGRect)frame {
-    CGRect kb = _foldKeyboardFrame;
-    if (CGRectIsEmpty(kb) || !CGRectIntersectsRect(kb, frame) ||
-        self.streamConfig.width <= 0 || self.streamConfig.height <= 0) {
+    CGFloat kbTop = [self foldKeyboardTop];
+    if (kbTop >= CGRectGetMaxY(frame) - 1 || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) {
         return 0;
     }
     // The video is aspect-fit in the frame: only its own bottom edge matters
@@ -645,7 +689,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     CGFloat videoHeight = frame.size.width > frame.size.height * aspect ? frame.size.height : frame.size.width / aspect;
     CGFloat videoTop = CGRectGetMidY(frame) - videoHeight / 2;
     CGFloat videoBottom = videoTop + videoHeight;
-    CGFloat visibleBottom = CGRectGetMinY(kb) - 8;
+    CGFloat visibleBottom = kbTop - 8;
     CGFloat maxShift = videoBottom - visibleBottom;
     if (maxShift <= 0) {
         return 0;
@@ -657,7 +701,13 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         CGFloat room = MIN(72, MAX(visibleBottom - frame.origin.y, 0) * 0.25);
         shift = focusY - (visibleBottom - room);
     }
-    return MIN(MAX(shift, 0), maxShift);
+    shift = MIN(MAX(shift, 0), maxShift);
+    if (fabs(shift - _foldKeyboardShift) > 0.5) {
+        Log(LOG_I, @"Keyboard top %.0f: stream slides up %.0f (focus %@)", kbTop, shift,
+            _streamView.foldHasFocusPoint ? NSStringFromCGPoint(_streamView.foldFocusPoint) : @"none");
+    }
+    _foldKeyboardShift = shift;
+    return shift;
 }
 #endif
 
