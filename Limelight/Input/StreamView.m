@@ -752,7 +752,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     if ([[event allTouches] count] == [touches count]) {
         // First finger(s) of a new gesture
         foldGestureMaxTouches = 0;
-        foldGestureStartTime = [[touches anyObject] timestamp];
+        foldGestureStartTime = ((UITouch*)[touches anyObject]).timestamp;
         foldGestureMoved = NO;
         foldGestureSwallowed = NO;
         [foldGestureStarts removeAllObjects];
@@ -791,7 +791,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         return;
     }
     // Whole gesture over
-    NSTimeInterval now = [[touches anyObject] timestamp];
+    NSTimeInterval now = ((UITouch*)[touches anyObject]).timestamp;
     if (!foldGestureSwallowed && foldGestureMaxTouches == 2 && !foldGestureMoved &&
         now - foldGestureStartTime <= kFoldTwoFingerTapMaxDuration) {
         foldLastTwoFingerTapEnd = now;
