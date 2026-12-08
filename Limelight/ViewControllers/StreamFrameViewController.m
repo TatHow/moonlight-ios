@@ -410,6 +410,18 @@
             [_bar addSubview:button];
         }
         _keyboardFrame = CGRectZero;
+        // Pinned to the keyboard's top edge, so every keyboard move lays us out
+        UIView* tracker = [[UIView alloc] init];
+        tracker.hidden = YES;
+        tracker.userInteractionEnabled = NO;
+        tracker.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:tracker];
+        [NSLayoutConstraint activateConstraints:@[
+            [tracker.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [tracker.widthAnchor constraintEqualToConstant:1],
+            [tracker.heightAnchor constraintEqualToConstant:1],
+            [tracker.bottomAnchor constraintEqualToAnchor:self.keyboardLayoutGuide.topAnchor],
+        ]];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillChangeFrameNotification object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillHideNotification object:nil];
     }
@@ -425,7 +437,11 @@
     NSDictionary* info = note.userInfo;
     CGRect frame = CGRectZero;
     if (![note.name isEqualToString:UIKeyboardWillHideNotification]) {
-        frame = [self convertRect:[info[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil];
+        // Screen coordinates: convert through the screen, since the window
+        // doesn't have to start at the screen's corner
+        CGRect end = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+        UIScreen* screen = self.window.windowScene.screen;
+        frame = screen != nil ? [self convertRect:end fromCoordinateSpace:screen.coordinateSpace] : [self convertRect:end fromView:nil];
         if (CGRectIsEmpty(frame) || CGRectGetMinY(frame) >= CGRectGetMaxY(self.bounds) - 1) {
             frame = CGRectZero;
         }
@@ -476,9 +492,18 @@
     if (area.size.width < 120 || area.size.height < 160) {
         return;
     }
-    // Stop above the keyboard while it is open
-    if (!CGRectIsEmpty(_keyboardFrame) && CGRectGetMinY(_keyboardFrame) < CGRectGetMaxY(area)) {
-        area.size.height = MAX(CGRectGetMinY(_keyboardFrame) - area.origin.y, 120);
+    // Stop above the keyboard while it is open. UIKit's keyboard layout
+    // guide is the source of truth; the notification's frame is the fallback.
+    CGFloat kbTop = CGRectGetMaxY(self.bounds);
+    CGRect guide = self.keyboardLayoutGuide.layoutFrame;
+    if (CGRectGetHeight(guide) > self.safeAreaInsets.bottom + 1) {
+        kbTop = CGRectGetMinY(guide);
+    }
+    else if (!CGRectIsEmpty(_keyboardFrame)) {
+        kbTop = CGRectGetMinY(_keyboardFrame);
+    }
+    if (kbTop < CGRectGetMaxY(area)) {
+        area.size.height = MAX(kbTop - area.origin.y, 120);
     }
     CGFloat pad = 10;
     area = CGRectInset(area, pad, pad);
