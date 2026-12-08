@@ -81,7 +81,8 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             build | tee build.log | grep -E "error:|warning: .*deprecated|\*\* BUILD" || true
-          test -d build/Build/Products/Release-iphoneos/Moonlight.app
+          # The .app folder can exist without its executable when compiling fails
+          test -f build/Build/Products/Release-iphoneos/Moonlight.app/Moonlight
 
       - name: Report build errors
         if: failure()
