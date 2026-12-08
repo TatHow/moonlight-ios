@@ -27,6 +27,10 @@ static NSString* const kFoldTouchModeChangedNotification = @"FoldTouchModeChange
 // Posted by the settings screen's clipboard button
 static NSString* const kFoldSendClipboardNotification = @"FoldSendClipboardRequested";
 
+// Trackpad-only mode streams at this bitrate (kbps): the video isn't shown,
+// but the host still has to send something for the session to stay up
+static const int kFoldTrackpadOnlyBitrate = 1000;
+
 // Desktop render scale, relative to 3840x2160
 static const int kFoldRenderScaleCount = 4;
 static const int kFoldRenderScaleDefault = 1; // 2/3 = 1440p

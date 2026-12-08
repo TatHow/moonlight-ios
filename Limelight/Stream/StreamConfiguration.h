@@ -36,5 +36,8 @@
 @property BOOL foldVirtual;
 // Windows scaling (percent) to set on the virtual display, 0 to leave it
 @property int foldDpi;
+// Trackpad-only mode: the phone is just a trackpad (and keyboard) for the
+// PC, so video is received at a low bitrate and never decoded or shown
+@property BOOL foldTrackpadOnly;
 
 @end
