@@ -394,7 +394,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void) toggleKeyboard {
-    if (isInputingText) {
+    // The keyboard can also be closed from outside (settings opened over the
+    // stream), so check whether it is really up rather than trusting the flag
+    if (isInputingText && keyInputField.isFirstResponder) {
         Log(LOG_D, @"Closing the keyboard");
         [keyInputField resignFirstResponder];
         isInputingText = false;

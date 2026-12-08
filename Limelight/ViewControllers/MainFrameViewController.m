@@ -729,6 +729,28 @@ static NSMutableSet* hostList;
 #endif
 }
 
+#if !TARGET_OS_TV
+// Trackpad-only mode: the phone only controls the PC (trackpad and keyboard).
+// The PC's own display is used as is, at a low bitrate since nothing is
+// shown here, and sound stays on the PC.
+- (void)foldMakeStreamTrackpadOnly {
+    _streamConfig.foldTrackpadOnly = YES;
+    _streamConfig.bitRate = kFoldTrackpadOnlyBitrate;
+    _streamConfig.playAudioOnPC = YES;
+    if (_streamConfig.foldVirtual) {
+        // Don't size a virtual display to this phone's screen
+        int maxDimension = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? 8192 : 4096;
+        CGSize size = FoldDesktopStreamSize();
+        if (size.width > 4096 && maxDimension <= 4096) {
+            size = kFoldRenderScaleSizes[1];
+        }
+        _streamConfig.foldVirtual = NO;
+        _streamConfig.width = (int)size.width;
+        _streamConfig.height = (int)size.height;
+    }
+}
+#endif
+
 - (void)appLongClicked:(TemporaryApp *)app view:(UIView *)view {
     Log(LOG_D, @"Long clicked app: %@", app.name);
     
@@ -777,6 +799,17 @@ static NSMutableSet* hostList;
 
         [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
     }]];
+    
+#if !TARGET_OS_TV
+    [alertController addAction:[UIAlertAction
+                                actionWithTitle:@"Trackpad Only (No Video)" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+        TemporaryApp* target = currentApp != nil ? currentApp : app;
+        Log(LOG_I, @"Trackpad-only mode for: %@", target.name);
+        [self prepareToStreamApp:target];
+        [self foldMakeStreamTrackpadOnly];
+        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+    }]];
+#endif
     
     if (currentApp != nil) {
         [alertController addAction:[UIAlertAction actionWithTitle:

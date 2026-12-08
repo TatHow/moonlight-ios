@@ -38,18 +38,19 @@
 @end
 
 #if !TARGET_OS_TV
-#pragma mark - Fold input panel
+#pragma mark - Trackpad surface
 
-// Shown on the half of a folded iPhone that isn't showing the stream, like the
-// bottom half of a laptop: a full PC keyboard with a trackpad and mouse buttons.
-@interface FoldInputPanel : UIView
-@property (nonatomic, weak) StreamView* streamView;
-@property (nonatomic, copy) void (^fullScreenHandler)(void);
+// A laptop-style trackpad that drives the PC's mouse pointer:
+// one finger moves, tap = left click (tap twice to double-click), two-finger
+// tap = right click, three-finger tap = middle click, two fingers scroll
+// (with a glide after a flick), press and hold then move to drag.
+@interface FoldTrackpadSurface : UIView
+// Light tap on every click (trackpad-only mode)
+@property (nonatomic) BOOL clickHaptics;
+- (void)click:(int)button;
 @end
 
-@implementation FoldInputPanel {
-    FoldKeyboardView* _keyboard;
-    UIView* _trackpad;
+@implementation FoldTrackpadSurface {
     CGPoint _lastPan;
     CGPoint _lastScroll;
     CGPoint _lastDrag;
@@ -57,101 +58,59 @@
     float _scrollAccumX, _scrollAccumY;
     CADisplayLink* _glide;
     CGPoint _glideVelocity;
+    UIImpactFeedbackGenerator* _haptic;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1.0];
         self.multipleTouchEnabled = YES;
-
-        _keyboard = [[FoldKeyboardView alloc] initWithStyle:FoldKeyboardStyleFull];
-        __weak FoldInputPanel* weakSelf = self;
-        _keyboard.actionHandler = ^(NSString* action) {
-            FoldInputPanel* strongSelf = weakSelf;
-            if ([action isEqualToString:@"fullscreen"] && strongSelf.fullScreenHandler) {
-                strongSelf.fullScreenHandler();
-            }
-        };
-        [self addSubview:_keyboard];
-
-        _trackpad = [[UIView alloc] init];
-        _trackpad.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1.0];
-        _trackpad.layer.cornerRadius = 12;
-        _trackpad.multipleTouchEnabled = YES;
-        [self addSubview:_trackpad];
 
         UIPanGestureRecognizer* move = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadMoved:)];
         move.maximumNumberOfTouches = 1;
-        [_trackpad addGestureRecognizer:move];
+        [self addGestureRecognizer:move];
 
         UIPanGestureRecognizer* scroll = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadScrolled:)];
         scroll.minimumNumberOfTouches = 2;
         scroll.maximumNumberOfTouches = 2;
-        [_trackpad addGestureRecognizer:scroll];
+        [self addGestureRecognizer:scroll];
 
         // Tap = left click (tap twice to double-click), two-finger tap = right click
         UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadTapped:)];
-        [_trackpad addGestureRecognizer:tap];
+        [self addGestureRecognizer:tap];
 
         UITapGestureRecognizer* twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadTwoFingerTapped:)];
         twoTap.numberOfTouchesRequired = 2;
-        [_trackpad addGestureRecognizer:twoTap];
+        [self addGestureRecognizer:twoTap];
 
         UITapGestureRecognizer* threeTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadThreeFingerTapped:)];
         threeTap.numberOfTouchesRequired = 3;
-        [_trackpad addGestureRecognizer:threeTap];
+        [self addGestureRecognizer:threeTap];
 
         // Press and hold, then drag, to click-and-drag
         UILongPressGestureRecognizer* drag = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadDragged:)];
         drag.minimumPressDuration = 0.35;
-        [_trackpad addGestureRecognizer:drag];
+        [self addGestureRecognizer:drag];
         [move requireGestureRecognizerToFail:drag];
-
     }
     return self;
 }
 
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat pad = 8;
-    // Run the trackpad to the bottom edge; the home indicator can share that strip
-    UIEdgeInsets insets = self.safeAreaInsets;
-    insets.bottom = 0;
-    CGRect area = UIEdgeInsetsInsetRect(self.bounds, insets);
-    // The panel is laid out while hidden at zero size too; insetting a rect that
-    // small produces a null (infinite) rect, which crashes Core Animation.
-    if (area.size.width < 120 || area.size.height < 160) {
+- (void)tick {
+    if (!_clickHaptics) {
         return;
     }
-    area = CGRectInset(area, pad, pad);
-
-    CGRect keys, pad2;
-    if (area.size.width > area.size.height * 2.2) {
-        // Short and wide (laptop posture held sideways): keyboard left, trackpad right
-        CGFloat kw = floor(area.size.width * 0.7);
-        keys = CGRectMake(area.origin.x, area.origin.y, kw, area.size.height);
-        pad2 = CGRectMake(area.origin.x + kw + pad, area.origin.y, area.size.width - kw - pad, area.size.height);
-    } else {
-        // Keyboard on top (next to the fold), trackpad below it like a laptop
-        CGFloat kh = MIN(floor(area.size.height * 0.64), 320);
-        keys = CGRectMake(area.origin.x, area.origin.y, area.size.width, kh);
-        // Trackpad takes the full width of everything below the keyboard
-        CGFloat top = CGRectGetMaxY(keys) + pad;
-        pad2 = CGRectMake(area.origin.x, top, area.size.width, CGRectGetMaxY(area) - top);
+    if (_haptic == nil) {
+        _haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     }
-    _keyboard.frame = keys;
-    _trackpad.frame = pad2;
+    [_haptic impactOccurred];
 }
 
 - (void)click:(int)button {
+    [self tick];
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
     usleep(20 * 1000);
     LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
-}
-
-- (void)mouseButtonTapped:(UIButton*)sender {
-    [self click:(int)sender.tag];
 }
 
 // Pointer acceleration: slow movements stay precise, fast ones cover the screen
@@ -169,7 +128,7 @@
 }
 
 - (void)trackpadMoved:(UIPanGestureRecognizer*)g {
-    CGPoint t = [g translationInView:_trackpad];
+    CGPoint t = [g translationInView:self];
     if (g.state == UIGestureRecognizerStateBegan) {
         [self stopGlide];
         _lastPan = t;
@@ -195,7 +154,7 @@
 }
 
 - (void)trackpadScrolled:(UIPanGestureRecognizer*)g {
-    CGPoint t = [g translationInView:_trackpad];
+    CGPoint t = [g translationInView:self];
     switch (g.state) {
         case UIGestureRecognizerStateBegan:
             [self stopGlide];
@@ -207,8 +166,9 @@
             break;
         case UIGestureRecognizerStateEnded: {
             // Keep gliding after the fingers lift, slowing down like iOS scrolling
-            CGPoint v = [g velocityInView:_trackpad];
+            CGPoint v = [g velocityInView:self];
             if (hypot(v.x, v.y) > 150) {
+                [self stopGlide];
                 _glideVelocity = v;
                 _glide = [CADisplayLink displayLinkWithTarget:self selector:@selector(glideStep:)];
                 [_glide addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -248,7 +208,6 @@
     [super willMoveToWindow:newWindow];
     if (newWindow == nil) {
         [self stopGlide];
-        [FoldKeyboardView releaseAllModifiers];
     }
 }
 
@@ -265,10 +224,11 @@
 }
 
 - (void)trackpadDragged:(UILongPressGestureRecognizer*)g {
-    CGPoint p = [g locationInView:_trackpad];
+    CGPoint p = [g locationInView:self];
     switch (g.state) {
         case UIGestureRecognizerStateBegan:
             [self stopGlide];
+            [self tick];
             _lastDrag = p;
             LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
             break;
@@ -280,6 +240,291 @@
             LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
             break;
     }
+}
+
+@end
+
+#pragma mark - Fold input panel
+
+// Shown on the half of a folded iPhone that isn't showing the stream, like the
+// bottom half of a laptop: a full PC keyboard with a trackpad and mouse buttons.
+@interface FoldInputPanel : UIView
+@property (nonatomic, weak) StreamView* streamView;
+@property (nonatomic, copy) void (^fullScreenHandler)(void);
+@end
+
+@implementation FoldInputPanel {
+    FoldKeyboardView* _keyboard;
+    FoldTrackpadSurface* _trackpad;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1.0];
+        self.multipleTouchEnabled = YES;
+
+        _keyboard = [[FoldKeyboardView alloc] initWithStyle:FoldKeyboardStyleFull];
+        __weak FoldInputPanel* weakSelf = self;
+        _keyboard.actionHandler = ^(NSString* action) {
+            FoldInputPanel* strongSelf = weakSelf;
+            if ([action isEqualToString:@"fullscreen"] && strongSelf.fullScreenHandler) {
+                strongSelf.fullScreenHandler();
+            }
+        };
+        [self addSubview:_keyboard];
+
+        _trackpad = [[FoldTrackpadSurface alloc] init];
+        _trackpad.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1.0];
+        _trackpad.layer.cornerRadius = 12;
+        [self addSubview:_trackpad];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat pad = 8;
+    // Run the trackpad to the bottom edge; the home indicator can share that strip
+    UIEdgeInsets insets = self.safeAreaInsets;
+    insets.bottom = 0;
+    CGRect area = UIEdgeInsetsInsetRect(self.bounds, insets);
+    // The panel is laid out while hidden at zero size too; insetting a rect that
+    // small produces a null (infinite) rect, which crashes Core Animation.
+    if (area.size.width < 120 || area.size.height < 160) {
+        return;
+    }
+    area = CGRectInset(area, pad, pad);
+
+    CGRect keys, pad2;
+    if (area.size.width > area.size.height * 2.2) {
+        // Short and wide (laptop posture held sideways): keyboard left, trackpad right
+        CGFloat kw = floor(area.size.width * 0.7);
+        keys = CGRectMake(area.origin.x, area.origin.y, kw, area.size.height);
+        pad2 = CGRectMake(area.origin.x + kw + pad, area.origin.y, area.size.width - kw - pad, area.size.height);
+    } else {
+        // Keyboard on top (next to the fold), trackpad below it like a laptop
+        CGFloat kh = MIN(floor(area.size.height * 0.64), 320);
+        keys = CGRectMake(area.origin.x, area.origin.y, area.size.width, kh);
+        // Trackpad takes the full width of everything below the keyboard
+        CGFloat top = CGRectGetMaxY(keys) + pad;
+        pad2 = CGRectMake(area.origin.x, top, area.size.width, CGRectGetMaxY(area) - top);
+    }
+    _keyboard.frame = keys;
+    _trackpad.frame = pad2;
+}
+
+- (void)willMoveToWindow:(UIWindow*)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (newWindow == nil) {
+        [FoldKeyboardView releaseAllModifiers];
+    }
+}
+
+@end
+
+#pragma mark - Trackpad-only mode
+
+// Trackpad-only mode: no video, the whole screen is a trackpad for the PC,
+// with a bottom bar for the keyboard, mouse buttons and the settings pane.
+@interface FoldTrackpadOnlyView : UIView
+@property (nonatomic, copy) void (^keyboardHandler)(void);
+@property (nonatomic, copy) void (^menuHandler)(void);
+- (instancetype)initWithAppName:(NSString*)appName;
+- (void)setStatus:(NSString*)status;
+@end
+
+@implementation FoldTrackpadOnlyView {
+    FoldTrackpadSurface* _surface;
+    UILabel* _title;
+    UILabel* _status;
+    UILabel* _hint;
+    UIView* _bar;
+    NSArray<UIButton*>* _buttons;
+    CGRect _keyboardFrame;
+}
+
+- (UIButton*)barButton:(NSString*)title symbol:(NSString*)symbol action:(SEL)action tag:(NSInteger)tag {
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.tag = tag;
+    button.tintColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    button.backgroundColor = [UIColor colorWithWhite:0.17 alpha:1.0];
+    button.layer.cornerRadius = 12;
+    button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [button setTitle:title forState:UIControlStateNormal];
+    if (@available(iOS 13.0, *)) {
+        UIImage* image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium]];
+        if (image != nil) {
+            [button setImage:image forState:UIControlStateNormal];
+            button.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
+        }
+    }
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (instancetype)initWithAppName:(NSString*)appName {
+    self = [super initWithFrame:CGRectMake(0, 0, 320, 480)];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithWhite:0.05 alpha:1.0];
+        self.multipleTouchEnabled = YES;
+
+        _surface = [[FoldTrackpadSurface alloc] init];
+        _surface.clickHaptics = YES;
+        _surface.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
+        _surface.layer.cornerRadius = 18;
+        [self addSubview:_surface];
+
+        _title = [[UILabel alloc] init];
+        _title.text = @"Trackpad";
+        _title.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+        _title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        _title.userInteractionEnabled = NO;
+        [_surface addSubview:_title];
+
+        _status = [[UILabel alloc] init];
+        _status.text = [NSString stringWithFormat:@"Connecting to %@...", appName ?: @"PC"];
+        _status.textColor = [UIColor colorWithWhite:0.55 alpha:1.0];
+        _status.font = [UIFont systemFontOfSize:12];
+        _status.userInteractionEnabled = NO;
+        [_surface addSubview:_status];
+
+        _hint = [[UILabel alloc] init];
+        _hint.numberOfLines = 0;
+        _hint.textAlignment = NSTextAlignmentCenter;
+        _hint.textColor = [UIColor colorWithWhite:0.40 alpha:1.0];
+        _hint.font = [UIFont systemFontOfSize:13];
+        _hint.text = @"Move with one finger\nTap to click, tap with two fingers to right-click\nScroll with two fingers\nPress and hold, then move, to drag";
+        _hint.userInteractionEnabled = NO;
+        [_surface addSubview:_hint];
+
+        _bar = [[UIView alloc] init];
+        [self addSubview:_bar];
+        _buttons = @[
+            [self barButton:@"Keyboard" symbol:@"keyboard" action:@selector(keyboardTapped) tag:0],
+            [self barButton:@"Left" symbol:@"computermouse" action:@selector(mouseTapped:) tag:BUTTON_LEFT],
+            [self barButton:@"Right" symbol:@"contextualmenu.and.cursorarrow" action:@selector(mouseTapped:) tag:BUTTON_RIGHT],
+            [self barButton:@"Menu" symbol:@"line.3.horizontal" action:@selector(menuTapped) tag:0],
+        ];
+        for (UIButton* button in _buttons) {
+            [_bar addSubview:button];
+        }
+        _keyboardFrame = CGRectZero;
+        // Pinned to the keyboard's top edge, so every keyboard move lays us out
+        UIView* tracker = [[UIView alloc] init];
+        tracker.hidden = YES;
+        tracker.userInteractionEnabled = NO;
+        tracker.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:tracker];
+        [NSLayoutConstraint activateConstraints:@[
+            [tracker.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [tracker.widthAnchor constraintEqualToConstant:1],
+            [tracker.heightAnchor constraintEqualToConstant:1],
+            [tracker.bottomAnchor constraintEqualToAnchor:self.keyboardLayoutGuide.topAnchor],
+        ]];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillChangeFrameNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillHideNotification object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+// Shrink the trackpad and lift the button bar above the iPhone keyboard
+- (void)keyboardWillChange:(NSNotification*)note {
+    NSDictionary* info = note.userInfo;
+    CGRect frame = CGRectZero;
+    if (![note.name isEqualToString:UIKeyboardWillHideNotification]) {
+        // Screen coordinates: convert through the screen, since the window
+        // doesn't have to start at the screen's corner
+        CGRect end = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+        UIScreen* screen = self.window.windowScene.screen;
+        frame = screen != nil ? [self convertRect:end fromCoordinateSpace:screen.coordinateSpace] : [self convertRect:end fromView:nil];
+        if (CGRectIsEmpty(frame) || CGRectGetMinY(frame) >= CGRectGetMaxY(self.bounds) - 1) {
+            frame = CGRectZero;
+        }
+    }
+    if (CGRectEqualToRect(frame, _keyboardFrame)) {
+        return;
+    }
+    _keyboardFrame = frame;
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    UIViewAnimationCurve curve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+    [self setNeedsLayout];
+    if (duration <= 0 || self.window == nil) {
+        [self layoutIfNeeded];
+        return;
+    }
+    [UIView animateWithDuration:duration
+                          delay:0
+                        options:((UIViewAnimationOptions)curve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        [self layoutIfNeeded];
+    } completion:nil];
+}
+
+- (void)setStatus:(NSString*)status {
+    _status.text = status;
+    [self setNeedsLayout];
+}
+
+- (void)keyboardTapped {
+    if (self.keyboardHandler) {
+        self.keyboardHandler();
+    }
+}
+
+- (void)menuTapped {
+    if (self.menuHandler) {
+        self.menuHandler();
+    }
+}
+
+- (void)mouseTapped:(UIButton*)sender {
+    [_surface click:(int)sender.tag];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    if (area.size.width < 120 || area.size.height < 160) {
+        return;
+    }
+    // Stop above the keyboard while it is open. UIKit's keyboard layout
+    // guide is the source of truth; the notification's frame is the fallback.
+    CGFloat kbTop = CGRectGetMaxY(self.bounds);
+    CGRect guide = self.keyboardLayoutGuide.layoutFrame;
+    if (CGRectGetHeight(guide) > self.safeAreaInsets.bottom + 1) {
+        kbTop = CGRectGetMinY(guide);
+    }
+    else if (!CGRectIsEmpty(_keyboardFrame)) {
+        kbTop = CGRectGetMinY(_keyboardFrame);
+    }
+    if (kbTop < CGRectGetMaxY(area)) {
+        area.size.height = MAX(kbTop - area.origin.y, 120);
+    }
+    CGFloat pad = 10;
+    area = CGRectInset(area, pad, pad);
+
+    CGFloat barHeight = 48;
+    CGRect barFrame = CGRectMake(area.origin.x, CGRectGetMaxY(area) - barHeight, area.size.width, barHeight);
+    _bar.frame = barFrame;
+    CGFloat gap = 8;
+    CGFloat bw = floor((barFrame.size.width - gap * (_buttons.count - 1)) / _buttons.count);
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        _buttons[i].frame = CGRectMake(i * (bw + gap), 0, bw, barHeight);
+    }
+
+    _surface.frame = CGRectMake(area.origin.x, area.origin.y, area.size.width, CGRectGetMinY(barFrame) - gap - area.origin.y);
+    CGRect s = _surface.bounds;
+    _title.frame = CGRectMake(16, 12, s.size.width - 32, 20);
+    _status.frame = CGRectMake(16, 32, s.size.width - 32, 16);
+    CGSize hintSize = [_hint sizeThatFits:CGSizeMake(s.size.width - 40, CGFLOAT_MAX)];
+    _hint.frame = CGRectMake(20, floor((s.size.height - hintSize.height) / 2), s.size.width - 40, hintSize.height);
+    // Hide the instructions when there isn't room (keyboard open in landscape)
+    _hint.hidden = s.size.height < hintSize.height + 120;
 }
 
 @end
@@ -313,6 +558,9 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     // stays visible above it, like a handheld PC (_foldKeyboardFrame is in
     // self.view's coordinates, empty when the keyboard is away)
     CGRect _foldKeyboardFrame;
+    BOOL _foldKeyboardVisible;
+    CGFloat _foldKeyboardShift;
+    UIView* _foldKeyboardTracker;
 
     // Match display: restart the stream at the view's size when it changes
     CGSize _lastLayoutSize;
@@ -342,6 +590,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     NSInteger _hingeStatus;        // UIHingeStatus raw value, 0 when unknown / no hinge
 #if !TARGET_OS_TV
     FoldInputPanel *_foldPanel;
+    FoldTrackpadOnlyView *_trackpadOnlyView;  // trackpad-only mode (no video)
 #endif
     
 #if !TARGET_OS_TV
@@ -504,10 +753,23 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
                                              selector:@selector(foldKeyboardWillHide:)
                                                  name:UIKeyboardWillHideNotification
                                                object:nil];
+    // An invisible view pinned to the keyboard's top edge, so every move of
+    // the keyboard runs a layout pass (and with it applyFoldLayout)
+    _foldKeyboardTracker = [[UIView alloc] init];
+    _foldKeyboardTracker.hidden = YES;
+    _foldKeyboardTracker.userInteractionEnabled = NO;
+    _foldKeyboardTracker.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_foldKeyboardTracker];
+    [NSLayoutConstraint activateConstraints:@[
+        [_foldKeyboardTracker.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_foldKeyboardTracker.widthAnchor constraintEqualToConstant:1],
+        [_foldKeyboardTracker.heightAnchor constraintEqualToConstant:1],
+        [_foldKeyboardTracker.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+    ]];
     __weak typeof(self) weakFocusSelf = self;
     _streamView.foldFocusChanged = ^{
         typeof(self) strongSelf = weakFocusSelf;
-        if (strongSelf != nil && !CGRectIsEmpty(strongSelf->_foldKeyboardFrame)) {
+        if (strongSelf != nil && strongSelf->_foldKeyboardVisible) {
             // Tapped another text box while typing: slide to it
             [strongSelf foldAnimateKeyboardShiftWithDuration:0.25 curve:UIViewAnimationCurveEaseInOut];
         }
@@ -560,7 +822,32 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     [self.view addSubview:_spinner];
     [self.view addSubview:_tipLabel];
     
+#if !TARGET_OS_TV
+    if (self.streamConfig.foldTrackpadOnly) {
+        // Trackpad-only mode: the video isn't decoded; the whole screen is a
+        // trackpad. The stream view stays underneath for the keyboard input.
+        _trackpadOnlyView = [[FoldTrackpadOnlyView alloc] initWithAppName:self.streamConfig.appName];
+        _trackpadOnlyView.frame = self.view.bounds;
+        __weak typeof(self) weakPadSelf = self;
+        _trackpadOnlyView.keyboardHandler = ^{
+            [[weakPadSelf streamViewForTrackpad] toggleKeyboard];
+        };
+        _trackpadOnlyView.menuHandler = ^{
+            [weakPadSelf foldOpenSettings];
+        };
+        [self.view addSubview:_trackpadOnlyView];
+        _stageLabel.hidden = YES;
+        _tipLabel.hidden = YES;
+        [_spinner stopAnimating];
+        _spinner.hidden = YES;
+    }
+#endif
+    
     [self setupFoldSupport];
+}
+
+- (StreamView*)streamViewForTrackpad {
+    return _streamView;
 }
 
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
@@ -590,31 +877,60 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 - (void)foldKeyboardWillChangeFrame:(NSNotification *)notification {
     NSDictionary* info = notification.userInfo;
     CGRect end = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    // The keyboard frame is in screen coordinates, same as our full-screen window's
-    CGRect frame = [self.view convertRect:end fromView:nil];
-    CGRect bounds = self.view.bounds;
-    // Only a keyboard docked to the bottom edge pushes the stream up; a
-    // floating or undocked iPad keyboard, or one sliding away, doesn't
-    if (CGRectIsEmpty(frame) || CGRectGetMinY(frame) >= CGRectGetMaxY(bounds) - 1 ||
-        fabs(CGRectGetMaxY(frame) - CGRectGetMaxY(bounds)) > 2) {
+    // The end frame is in the screen's coordinates. Convert through the
+    // screen's coordinate space, not the window's: on a large or inner
+    // screen the app's window doesn't have to start at the screen's corner.
+    UIScreen* screen = self.view.window.windowScene.screen;
+    CGRect frame = screen != nil ? [self.view convertRect:end fromCoordinateSpace:screen.coordinateSpace]
+                                 : [self.view convertRect:end fromView:nil];
+    CGRect onScreen = screen != nil ? screen.bounds : self.view.window.bounds;
+    BOOL visible = !CGRectIsEmpty(end) && CGRectGetHeight(CGRectIntersection(end, onScreen)) > 1;
+    if (!visible) {
         frame = CGRectZero;
     }
-    if (CGRectEqualToRect(frame, _foldKeyboardFrame)) {
+    Log(LOG_I, @"Keyboard frame %@ -> %@ in view %@ (guide %@)", NSStringFromCGRect(end), NSStringFromCGRect(frame),
+        NSStringFromCGRect(self.view.bounds), NSStringFromCGRect(self.view.keyboardLayoutGuide.layoutFrame));
+    if (visible == _foldKeyboardVisible && CGRectEqualToRect(frame, _foldKeyboardFrame)) {
         return;
     }
+    _foldKeyboardVisible = visible;
     _foldKeyboardFrame = frame;
     [self foldAnimateKeyboardShiftWithDuration:[info[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
                                          curve:(UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue]];
 }
 
 - (void)foldKeyboardWillHide:(NSNotification *)notification {
-    if (CGRectIsEmpty(_foldKeyboardFrame)) {
+    if (!_foldKeyboardVisible) {
         return;
     }
+    _foldKeyboardVisible = NO;
     _foldKeyboardFrame = CGRectZero;
     NSDictionary* info = notification.userInfo;
     [self foldAnimateKeyboardShiftWithDuration:[info[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
                                          curve:(UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue]];
+}
+
+// Top edge of the docked on-screen keyboard in self.view, or the bottom of
+// the view when there's none. UIKit's keyboard layout guide is the source of
+// truth (it handles windowing, the key bar and rotation); the notification's
+// frame is only used while the guide hasn't caught up yet.
+- (CGFloat)foldKeyboardTop {
+    CGRect bounds = self.view.bounds;
+    if (!_foldKeyboardVisible) {
+        return CGRectGetMaxY(bounds);
+    }
+    CGFloat top = CGRectGetMaxY(bounds);
+    CGRect guide = self.view.keyboardLayoutGuide.layoutFrame;
+    // Without a keyboard the guide still covers the home indicator strip
+    if (CGRectGetHeight(guide) > self.view.safeAreaInsets.bottom + 1) {
+        top = CGRectGetMinY(guide);
+    }
+    else if (!CGRectIsEmpty(_foldKeyboardFrame) && CGRectGetMaxY(_foldKeyboardFrame) >= CGRectGetMaxY(bounds) - 2 &&
+             CGRectGetWidth(_foldKeyboardFrame) >= CGRectGetWidth(bounds) * 0.5) {
+        // Docked to the bottom edge and wide (not the small floating iPad keyboard)
+        top = CGRectGetMinY(_foldKeyboardFrame);
+    }
+    return MAX(MIN(top, CGRectGetMaxY(bounds)), CGRectGetMinY(bounds));
 }
 
 - (void)foldAnimateKeyboardShiftWithDuration:(NSTimeInterval)duration curve:(UIViewAnimationCurve)curve {
@@ -635,9 +951,8 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 // above the keyboard. Without a known spot (trackpad mode), the bottom of
 // the PC screen is brought into view, where chat and search boxes usually are.
 - (CGFloat)foldKeyboardShiftForStreamFrame:(CGRect)frame {
-    CGRect kb = _foldKeyboardFrame;
-    if (CGRectIsEmpty(kb) || !CGRectIntersectsRect(kb, frame) ||
-        self.streamConfig.width <= 0 || self.streamConfig.height <= 0) {
+    CGFloat kbTop = [self foldKeyboardTop];
+    if (kbTop >= CGRectGetMaxY(frame) - 1 || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) {
         return 0;
     }
     // The video is aspect-fit in the frame: only its own bottom edge matters
@@ -645,7 +960,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     CGFloat videoHeight = frame.size.width > frame.size.height * aspect ? frame.size.height : frame.size.width / aspect;
     CGFloat videoTop = CGRectGetMidY(frame) - videoHeight / 2;
     CGFloat videoBottom = videoTop + videoHeight;
-    CGFloat visibleBottom = CGRectGetMinY(kb) - 8;
+    CGFloat visibleBottom = kbTop - 8;
     CGFloat maxShift = videoBottom - visibleBottom;
     if (maxShift <= 0) {
         return 0;
@@ -657,7 +972,13 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         CGFloat room = MIN(72, MAX(visibleBottom - frame.origin.y, 0) * 0.25);
         shift = focusY - (visibleBottom - room);
     }
-    return MIN(MAX(shift, 0), maxShift);
+    shift = MIN(MAX(shift, 0), maxShift);
+    if (fabs(shift - _foldKeyboardShift) > 0.5) {
+        Log(LOG_I, @"Keyboard top %.0f: stream slides up %.0f (focus %@)", kbTop, shift,
+            _streamView.foldHasFocusPoint ? NSStringFromCGPoint(_streamView.foldFocusPoint) : @"none");
+    }
+    _foldKeyboardShift = shift;
+    return shift;
 }
 #endif
 
@@ -879,6 +1200,12 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 }
 
 - (void)showStageText:(NSString*)text {
+#if !TARGET_OS_TV
+    if (_trackpadOnlyView != nil) {
+        [_trackpadOnlyView setStatus:text];
+        return;
+    }
+#endif
     [_stageLabel setText:text];
     [_stageLabel sizeToFit];
     _stageLabel.center = CGPointMake(CGRectGetMidX([self streamContainer].frame), CGRectGetMidY([self streamContainer].frame));
@@ -985,7 +1312,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     if (fps > [UIScreen mainScreen].maximumFramesPerSecond) {
         fps = (int)[UIScreen mainScreen].maximumFramesPerSecond;
     }
-    int bitrate = [fresh.bitrate intValue];
+    int bitrate = self.streamConfig.foldTrackpadOnly ? kFoldTrackpadOnlyBitrate : [fresh.bitrate intValue];
     
     if (width == self.streamConfig.width && height == self.streamConfig.height && dpi == self.streamConfig.foldDpi &&
         fps == self.streamConfig.frameRate && bitrate == self.streamConfig.bitRate) {
@@ -1036,6 +1363,9 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         // the first frame of video.
         self->_stageLabel.hidden = YES;
         self->_tipLabel.hidden = YES;
+#if !TARGET_OS_TV
+        [self->_trackpadOnlyView setStatus:[NSString stringWithFormat:@"Connected to %@ (video off)", self.streamConfig.appName]];
+#endif
         
         [self->_streamView showOnScreenControls];
         
@@ -1533,6 +1863,15 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 }
 
 - (void)applyFoldLayout {
+#if !TARGET_OS_TV
+    if (_trackpadOnlyView != nil) {
+        // No video to place: the trackpad fills the screen in every posture
+        [self streamContainer].frame = self.view.bounds;
+        _foldPanel.hidden = YES;
+        _trackpadOnlyView.frame = self.view.bounds;
+        return;
+    }
+#endif
     FoldLayout layout = [self currentFoldLayout];
     CGRect bounds = self.view.bounds;
     CGRect streamFrame = bounds;
