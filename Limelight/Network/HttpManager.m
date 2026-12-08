@@ -312,7 +312,9 @@
                            !config.multiController ? 1 : 0,
                            // Fold build: the virtual display app gets a display sized to this
                            // screen plus Windows scaling (Sunshine ignores both arguments)
-                           (config.foldVirtual ? [NSString stringWithFormat:@"&virtualDisplay=1&foldDpi=%d", config.foldDpi] : [NSString stringWithFormat:@"&foldDesktop=1&foldDpi=%d", config.foldDpi]),
+                           // Trackpad-only: the host must leave its displays alone (Apollo fold build)
+                           (config.foldTrackpadOnly ? @"&foldTrackpad=1" :
+                            config.foldVirtual ? [NSString stringWithFormat:@"&virtualDisplay=1&foldDpi=%d", config.foldDpi] : [NSString stringWithFormat:@"&foldDesktop=1&foldDpi=%d", config.foldDpi]),
                            LiGetLaunchUrlQueryParameters()];
     Log(LOG_I, @"Requesting: %@", urlString);
     // This blocks while the app is launching
