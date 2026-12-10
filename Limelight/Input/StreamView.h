@@ -33,7 +33,7 @@
 // Called after the view is resized or the stream is restarted at a new size
 - (void) streamGeometryChanged:(StreamConfiguration*)streamConfig;
 
-// Show or hide the software keyboard (same as the three-finger tap)
+// Show or hide the software keyboard (same as the two-finger double tap)
 - (void) toggleKeyboard;
 
 #if !TARGET_OS_TV

@@ -35,7 +35,8 @@
 - (BOOL)cancelAllOnHost;
 @end
 
-// Two-finger double-tap (touchscreen mode) opens or closes the keyboard
+// Two-finger double-tap opens or closes the keyboard (touchscreen mode: these
+// limits; touchpad mode: the first tap's right click is still waiting)
 static const NSTimeInterval kFoldTwoFingerTapMaxDuration = 0.35;
 static const NSTimeInterval kFoldDoubleTapInterval = 0.45;
 static const CGFloat kFoldTapSlop = 24;
@@ -404,12 +405,13 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     if (![onScreenControls handleTouchDownEvent:touches]) {
         // We still inform the touch handler even if we're going trigger the
         // keyboard activation gesture. This is important to ensure the touch
-        // handler has a consistent view of touch events to correctly suppress
-        // activation of one or two finger gestures when a three finger gesture
-        // is triggered.
+        // handler has a consistent view of touch events. The keyboard gesture
+        // then takes the touches back from it (see foldKeyboardGestureRecognized).
         [touchHandler touchesBegan:touches withEvent:event];
         
 #if !TARGET_OS_TV
+        // Fold build: two-finger double tap, in touchpad and touchscreen mode.
+        // The three-finger tap no longer opens the keyboard on iOS.
         if ([self foldKeyboardGestureRecognized:event]) {
             [self toggleKeyboard];
         }
@@ -803,26 +805,34 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     [foldGestureStarts removeAllObjects];
 }
 
-// Three-finger tap (any mode), or a two-finger double-tap (touchscreen mode):
-// open or close the keyboard. In touchscreen mode the fingers are also taken
-// back from Windows, so they don't tap or select anything there.
+// Two-finger double tap, in either touch mode: open or close the keyboard.
+// The second tap's fingers are taken back from the PC. In touchscreen mode
+// Windows drops them, so they don't tap or select anything there. On the
+// touchpad, the first tap's right click was held back for this and is dropped,
+// so no context menu opens under the keyboard.
 - (BOOL)foldKeyboardGestureRecognized:(UIEvent*)event {
-    NSUInteger count = [[event allTouches] count];
-    BOOL recognized = NO;
-    if (count == 3) {
-        recognized = YES;
-    }
-    else if (count == 2 && [self foldIsTouchscreenMode] && foldLastTwoFingerTapEnd > 0 &&
-             foldGestureStartTime - foldLastTwoFingerTapEnd <= kFoldDoubleTapInterval) {
-        recognized = YES;
-    }
-    if (!recognized) {
+    if ([[event allTouches] count] != 2) {
         return NO;
     }
-    foldLastTwoFingerTapEnd = 0;
-    if ([self foldIsTouchscreenMode] && [(FoldNativeTouchHandler*)touchHandler cancelAllOnHost]) {
+    if ([touchHandler isKindOfClass:[RelativeTouchHandler class]]) {
+        RelativeTouchHandler* touchpad = (RelativeTouchHandler*)touchHandler;
+        if (![touchpad foldHasPendingRightClick]) {
+            return NO;
+        }
+        [touchpad foldCancelPendingRightClick];
+        [touchpad touchesCancelled:[event allTouches] withEvent:event];
         foldGestureSwallowed = YES;
     }
+    else {
+        if (![self foldIsTouchscreenMode] || foldLastTwoFingerTapEnd <= 0 ||
+            foldGestureStartTime - foldLastTwoFingerTapEnd > kFoldDoubleTapInterval) {
+            return NO;
+        }
+        if ([(FoldNativeTouchHandler*)touchHandler cancelAllOnHost]) {
+            foldGestureSwallowed = YES;
+        }
+    }
+    foldLastTwoFingerTapEnd = 0;
     return YES;
 }
 

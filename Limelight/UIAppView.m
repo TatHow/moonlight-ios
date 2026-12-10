@@ -8,6 +8,9 @@
 
 #import "UIAppView.h"
 #import "AppAssetManager.h"
+#if !TARGET_OS_TV
+#import "ViewControllers/FoldTheme.h"
+#endif
 
 static const float REFRESH_CYCLE = 1.0f;
 
@@ -44,6 +47,13 @@ static UIImage* noImage;
     
     _appImage = [[UIImageView alloc] initWithFrame:self.frame];
     [_appImage setImage:noImage];
+#if !TARGET_OS_TV
+    // Fold build: the art is a rounded card
+    _appImage.contentMode = UIViewContentModeScaleAspectFill;
+    _appImage.clipsToBounds = YES;
+    _appImage.backgroundColor = FoldColorFill();
+    FoldRoundCorners(_appImage.layer, 16);
+#endif
     [self addSubview:_appImage];
     
     // Use UIContextMenuInteraction on iOS 13.0+ and a standard UILongPressGestureRecognizer
@@ -149,6 +159,9 @@ static UIImage* noImage;
         noAppImage = true;
     }
     
+#if !TARGET_OS_TV
+    [self foldStyleArt:noAppImage];
+#else
     if ([_app.id isEqualToString:_app.host.currentGame]) {
         // Only create the app overlay if needed
         _appOverlay = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"Play"]];
@@ -172,19 +185,67 @@ static UIImage* noImage;
     
     [self positionSubviews];
     
-#if TARGET_OS_TV
     [_appImage.overlayContentView addSubview:_appLabel];
     [_appImage.overlayContentView addSubview:_appOverlay];
-#else
-    [self addSubview:_appLabel];
-    [self addSubview:_appOverlay];
 #endif
 }
 
+#if !TARGET_OS_TV
+// Fold build: apps without art get a soft tile with their initial; the app
+// that is running gets a small "Running" badge in the corner
+- (void) foldStyleArt:(BOOL)noAppImage {
+    CGSize size = _appImage.frame.size;
+    if (noAppImage) {
+        _appImage.image = nil;
+        _appImage.backgroundColor = FoldColorAccentSoft();
+        _appLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, size.width, size.height)];
+        NSString* name = [_app.name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        _appLabel.text = name.length > 0 ? [[name substringToIndex:[name rangeOfComposedCharacterSequenceAtIndex:0].length] uppercaseString] : @"?";
+        _appLabel.font = FoldRoundedFont(64, UIFontWeightBold);
+        _appLabel.textColor = FoldColorAccent();
+        _appLabel.textAlignment = NSTextAlignmentCenter;
+        [self addSubview:_appLabel];
+    }
+    else {
+        _appImage.backgroundColor = FoldColorFill();
+    }
+    
+    if ([_app.id isEqualToString:_app.host.currentGame]) {
+        UILabel* text = [[UILabel alloc] init];
+        text.text = @"Running";
+        text.font = FoldFont(14, UIFontWeightSemibold);
+        text.textColor = FoldColorText();
+        [text sizeToFit];
+        CGFloat height = 28, dot = 8, pad = 10;
+        _appOverlay = [[UIImageView alloc] initWithFrame:CGRectMake(10, 10, pad + dot + 6 + ceil(text.bounds.size.width) + pad + 2, height)];
+        _appOverlay.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.94];
+        _appOverlay.layer.cornerRadius = height / 2;
+        _appOverlay.clipsToBounds = YES;
+        UIView* dotView = [[UIView alloc] initWithFrame:CGRectMake(pad, (height - dot) / 2, dot, dot)];
+        dotView.backgroundColor = FoldColorSuccess();
+        dotView.layer.cornerRadius = dot / 2;
+        [_appOverlay addSubview:dotView];
+        text.frame = CGRectMake(pad + dot + 6, 0, ceil(text.bounds.size.width) + 2, height);
+        [_appOverlay addSubview:text];
+        [self addSubview:_appOverlay];
+    }
+}
+#endif
+
 - (void) buttonSelected:(id)sender {
+#if !TARGET_OS_TV
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.superview.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    } completion:nil];
+#endif
     _appImage.layer.opacity = 0.5f;
 }
 - (void) buttonDeselected:(id)sender {
+#if !TARGET_OS_TV
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.superview.transform = CGAffineTransformIdentity;
+    } completion:nil];
+#endif
     _appImage.layer.opacity = 1.0f;
 }
 
@@ -225,7 +286,11 @@ static UIImage* noImage;
     // Show no shadow for hidden apps. Because we adjust the opacity of the
     // cells for hidden apps, it makes them look bad when the shadow draws
     // through the app tile.
+#if !TARGET_OS_TV
+    self.superview.layer.shadowOpacity = _app.hidden ? 0.0f : 0.12f;
+#else
     self.superview.layer.shadowOpacity = _app.hidden ? 0.0f : 0.5f;
+#endif
     
     // Update opacity if neccessary
     [self setAlpha:_app.hidden ? 0.4 : 1.0];

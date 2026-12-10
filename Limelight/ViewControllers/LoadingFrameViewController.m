@@ -7,6 +7,9 @@
 //
 
 #import "LoadingFrameViewController.h"
+#if !TARGET_OS_TV
+#import "FoldTheme.h"
+#endif
 
 @implementation LoadingFrameViewController {
     BOOL presented;
@@ -16,6 +19,23 @@
     [super viewDidLoad];
     // center the loading spinner
     self.loadingSpinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2);
+#if !TARGET_OS_TV
+    // Fold build: a light card with the spinner, over a soft dim
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.16];
+    UIView* card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 92, 92)];
+    card.backgroundColor = FoldColorCard();
+    card.userInteractionEnabled = NO;
+    FoldRoundCorners(card.layer, 24);
+    FoldApplyShadow(card.layer, 24, 0.14);
+    card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:card.bounds cornerRadius:24].CGPath;
+    card.center = self.loadingSpinner.center;
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [self.view insertSubview:card belowSubview:self.loadingSpinner];
+    self.loadingSpinner.activityIndicatorViewStyle = UIActivityIndicatorViewStyleLarge;
+    self.loadingSpinner.color = FoldColorSecondaryText();
+    self.loadingSpinner.autoresizingMask = card.autoresizingMask;
+#endif
 }
 
 - (UIViewController*) activeViewController {
