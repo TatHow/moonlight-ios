@@ -10,6 +10,7 @@
 #import "TemporarySettings.h"
 #import "DataManager.h"
 #import "FoldDisplayMatch.h"
+#import "FoldTheme.h"
 #import "SWRevealViewController.h"
 #import "StreamConfiguration.h"
 #import "OnScreenControls.h"
@@ -110,9 +111,9 @@ BOOL isCustomResolution(CGSize res) {
 - (void)viewDidLoad {
     [super viewDidLoad];
 
-    // Always run settings in dark mode because we want the light fonts
+    // Fold build: settings follow the app's light look
     if (@available(iOS 13.0, tvOS 13.0, *)) {
-        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     }
     
     DataManager* dataMan = [[DataManager alloc] init];
@@ -263,21 +264,48 @@ BOOL isCustomResolution(CGSize res) {
     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
     [self updateBitrateText];
     [self updateResolutionDisplayViewText];
+    [self foldApplyTheme];
+}
+
+// Fold build: a white pane, quiet labels and iOS-style segmented controls
+- (void) foldApplyTheme {
+    self.view.backgroundColor = FoldColorCard();
+    self.scrollView.backgroundColor = FoldColorCard();
+    self.resolutionDisplayView.backgroundColor = FoldColorBackground();
+    self.bitrateSlider.minimumTrackTintColor = FoldColorAccent();
+    self.bitrateSlider.maximumTrackTintColor = FoldColorFill();
+    for (UIView* view in self.scrollView.subviews) {
+        if ([view isKindOfClass:[UILabel class]]) {
+            ((UILabel*)view).textColor = FoldColorSecondaryText();
+        }
+        else if ([view isKindOfClass:[UISegmentedControl class]]) {
+            [self foldStyleSelector:(UISegmentedControl*)view];
+        }
+    }
+}
+
+- (void) foldStyleSelector:(UISegmentedControl*)selector {
+    selector.tintColor = FoldColorAccent();
+    selector.backgroundColor = FoldColorFill();
+    selector.selectedSegmentTintColor = FoldColorCard();
+    [selector setTitleTextAttributes:@{NSForegroundColorAttributeName: FoldColorSecondaryText(),
+                                       NSFontAttributeName: FoldFont(13, UIFontWeightMedium)}
+                            forState:UIControlStateNormal];
+    [selector setTitleTextAttributes:@{NSForegroundColorAttributeName: FoldColorText(),
+                                       NSFontAttributeName: FoldFont(13, UIFontWeightSemibold)}
+                            forState:UIControlStateSelected];
 }
 
 - (UISegmentedControl*) newSelectorWithItems:(NSArray<NSString*>*)items {
     UISegmentedControl* selector = [[UISegmentedControl alloc] initWithItems:items];
-    selector.tintColor = self.touchModeSelector.tintColor;
-    if (@available(iOS 13.0, *)) {
-        selector.selectedSegmentTintColor = self.touchModeSelector.selectedSegmentTintColor;
-    }
+    [self foldStyleSelector:selector];
     return selector;
 }
 
 - (UILabel*) newRowLabel:(NSString*)title {
     UILabel* label = [[UILabel alloc] init];
     label.text = title;
-    label.textColor = [UIColor colorWithRed:0.95 green:0.975 blue:1.0 alpha:1.0];
+    label.textColor = FoldColorSecondaryText();
     [self.scrollView addSubview:label];
     return label;
 }
@@ -334,22 +362,18 @@ BOOL isCustomResolution(CGSize res) {
     [self.scrollView addSubview:_clipboardSelector];
     [_rowLabels setObject:[self newRowLabel:@"Send iPhone Clipboard to PC"] forKey:_clipboardSelector];
     
-    UIColor* accent = [UIColor colorWithRed:0.62 green:0.58 blue:0.96 alpha:1.0];
-    if (@available(iOS 13.0, *)) {
-        if (self.touchModeSelector.selectedSegmentTintColor != nil) {
-            accent = self.touchModeSelector.selectedSegmentTintColor;
-        }
-    }
+    UIColor* accent = FoldColorAccent();
     _doneButton = [self pillButton:@"Done" color:accent];
     [_doneButton addTarget:self action:@selector(doneTapped) forControlEvents:UIControlEventTouchUpInside];
-    _disconnectButton = [self pillButton:@"Disconnect" color:[UIColor colorWithRed:0.86 green:0.24 blue:0.24 alpha:1.0]];
+    _disconnectButton = [self pillButton:@"Disconnect" color:FoldColorDangerSoft()];
+    [_disconnectButton setTitleColor:FoldColorDanger() forState:UIControlStateNormal];
     [_disconnectButton addTarget:self action:@selector(disconnectTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.scrollView addSubview:_doneButton];
     [self.scrollView addSubview:_disconnectButton];
-    _clipboardButton = [self pillButton:@"" color:[UIColor colorWithWhite:0.35 alpha:1.0]];
+    _clipboardButton = [self pillButton:@"" color:FoldColorFill()];
     if (@available(iOS 13.0, *)) {
-        [_clipboardButton setImage:[UIImage systemImageNamed:@"doc.on.clipboard"] forState:UIControlStateNormal];
-        _clipboardButton.tintColor = [UIColor whiteColor];
+        [_clipboardButton setImage:FoldSymbol(@"doc.on.clipboard", 15, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
+        _clipboardButton.tintColor = FoldColorText();
     } else {
         [_clipboardButton setTitle:@"Paste" forState:UIControlStateNormal];
     }
@@ -359,7 +383,7 @@ BOOL isCustomResolution(CGSize res) {
     
     _advancedButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _advancedButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-    _advancedButton.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    _advancedButton.titleLabel.font = FoldFont(15, UIFontWeightSemibold);
     [_advancedButton setTitleColor:accent forState:UIControlStateNormal];
     [_advancedButton addTarget:self action:@selector(advancedTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.scrollView addSubview:_advancedButton];
@@ -414,7 +438,7 @@ BOOL isCustomResolution(CGSize res) {
             y -= 6;
         }
         if (label != nil) {
-            label.font = [UIFont boldSystemFontOfSize:15];
+            label.font = FoldFont(13, UIFontWeightSemibold);
             label.hidden = NO;
             label.frame = CGRectMake(left + 2, y, width - 2, 20);
             [placed addObject:label];
@@ -470,9 +494,9 @@ BOOL isCustomResolution(CGSize res) {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];
     [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    button.titleLabel.font = FoldFont(15, UIFontWeightSemibold);
     button.backgroundColor = color;
-    button.layer.cornerRadius = 20;
+    FoldRoundCorners(button.layer, 18);
     button.clipsToBounds = YES;
     return button;
 }
@@ -708,7 +732,8 @@ BOOL isCustomResolution(CGSize res) {
     CGFloat padding = 10;
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectInset(self.resolutionDisplayView.bounds, padding, 0)];
     label.text = text;
-    label.font = [UIFont systemFontOfSize:[UIFont smallSystemFontSize]];
+    label.font = FoldFont(12, UIFontWeightMedium);
+    label.textColor = FoldColorSecondaryText();
     label.adjustsFontSizeToFitWidth = YES;
     label.minimumScaleFactor = 0.7;
     label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

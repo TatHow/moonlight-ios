@@ -14,6 +14,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 -(id)initWithView:(StreamView*)view;
 
+#if !TARGET_OS_TV
+// Fold build: a two-finger tap's right click is held back for a moment, so a
+// two-finger double tap can open the keyboard without right clicking first.
+- (BOOL)foldHasPendingRightClick;
+- (void)foldCancelPendingRightClick;
+#endif
+
 @end
 
 NS_ASSUME_NONNULL_END

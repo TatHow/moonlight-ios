@@ -14,6 +14,7 @@
 #import "DataManager.h"
 #import "HttpManager.h"
 #import "FoldDisplayMatch.h"
+#import "FoldTheme.h"
 #import "../Input/FoldKeyboard.h"
 #import "../Input/WatchTouchpadBridge.h"
 
@@ -43,10 +44,18 @@
 // A laptop-style trackpad that drives the PC's mouse pointer:
 // one finger moves, tap = left click (tap twice to double-click), two-finger
 // tap = right click, three-finger tap = middle click, two fingers scroll
-// (with a glide after a flick), press and hold then move to drag.
+// (with a glide after a flick), press and hold then move to drag. With a
+// keyboard handler set, a two-finger double tap opens the keyboard.
 @interface FoldTrackpadSurface : UIView
 // Light tap on every click (trackpad-only mode)
 @property (nonatomic) BOOL clickHaptics;
+// The button a one-finger tap at this point clicks (left when not set)
+@property (nonatomic, copy) int (^buttonForTap)(CGPoint point);
+// Two-finger double tap. A two-finger tap then waits a moment before it
+// right clicks, to tell the two apart.
+@property (nonatomic, copy) void (^keyboardHandler)(void);
+// Every new touch on the trackpad
+@property (nonatomic, copy) void (^touchHandler)(void);
 - (void)click:(int)button;
 @end
 
@@ -59,6 +68,8 @@
     CADisplayLink* _glide;
     CGPoint _glideVelocity;
     UIImpactFeedbackGenerator* _haptic;
+    UITapGestureRecognizer* _twoTap;
+    UITapGestureRecognizer* _twoDoubleTap;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -82,6 +93,7 @@
         UITapGestureRecognizer* twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadTwoFingerTapped:)];
         twoTap.numberOfTouchesRequired = 2;
         [self addGestureRecognizer:twoTap];
+        _twoTap = twoTap;
 
         UITapGestureRecognizer* threeTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadThreeFingerTapped:)];
         threeTap.numberOfTouchesRequired = 3;
@@ -94,6 +106,17 @@
         [move requireGestureRecognizerToFail:drag];
     }
     return self;
+}
+
+- (void)setKeyboardHandler:(void (^)(void))keyboardHandler {
+    _keyboardHandler = [keyboardHandler copy];
+    if (_keyboardHandler != nil && _twoDoubleTap == nil) {
+        _twoDoubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadTwoFingerDoubleTapped:)];
+        _twoDoubleTap.numberOfTouchesRequired = 2;
+        _twoDoubleTap.numberOfTapsRequired = 2;
+        [self addGestureRecognizer:_twoDoubleTap];
+        [_twoTap requireGestureRecognizerToFail:_twoDoubleTap];
+    }
 }
 
 - (void)tick {
@@ -201,6 +224,9 @@
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     // Touching the trackpad stops a glide, like touching the glass on iOS
     [self stopGlide];
+    if (self.touchHandler) {
+        self.touchHandler();
+    }
     [super touchesBegan:touches withEvent:event];
 }
 
@@ -212,7 +238,11 @@
 }
 
 - (void)trackpadTapped:(UITapGestureRecognizer*)g {
-    [self click:BUTTON_LEFT];
+    int button = BUTTON_LEFT;
+    if (self.buttonForTap != nil) {
+        button = self.buttonForTap([g locationInView:self]);
+    }
+    [self click:button];
 }
 
 - (void)trackpadTwoFingerTapped:(UITapGestureRecognizer*)g {
@@ -221,6 +251,13 @@
 
 - (void)trackpadThreeFingerTapped:(UITapGestureRecognizer*)g {
     [self click:BUTTON_MIDDLE];
+}
+
+- (void)trackpadTwoFingerDoubleTapped:(UITapGestureRecognizer*)g {
+    if (self.keyboardHandler) {
+        [self tick];
+        self.keyboardHandler();
+    }
 }
 
 - (void)trackpadDragged:(UILongPressGestureRecognizer*)g {
@@ -261,7 +298,7 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1.0];
+        self.backgroundColor = FoldColorKeyboardBackground();
         self.multipleTouchEnabled = YES;
 
         _keyboard = [[FoldKeyboardView alloc] initWithStyle:FoldKeyboardStyleFull];
@@ -275,8 +312,10 @@
         [self addSubview:_keyboard];
 
         _trackpad = [[FoldTrackpadSurface alloc] init];
-        _trackpad.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1.0];
-        _trackpad.layer.cornerRadius = 12;
+        _trackpad.backgroundColor = FoldColorTrackpad();
+        FoldRoundCorners(_trackpad.layer, 14);
+        _trackpad.layer.borderWidth = 1;
+        _trackpad.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.6].CGColor;
         [self addSubview:_trackpad];
     }
     return self;
@@ -325,90 +364,130 @@
 
 #pragma mark - Trackpad-only mode
 
-// Trackpad-only mode: no video, the whole screen is a trackpad for the PC,
-// with a bottom bar for the keyboard, mouse buttons and the settings pane.
+// Trackpad-only mode: no video. The whole screen, edge to edge, is a light
+// trackpad for the PC. Its bottom-right corner is a right-click button that
+// blends into the trackpad, the keyboard button sits in the bottom-left
+// corner, and the status chip at the top opens settings (so does a swipe
+// from the left edge).
 @interface FoldTrackpadOnlyView : UIView
 @property (nonatomic, copy) void (^keyboardHandler)(void);
 @property (nonatomic, copy) void (^menuHandler)(void);
 - (instancetype)initWithAppName:(NSString*)appName;
+// Connecting or reconnecting: the step in progress
 - (void)setStatus:(NSString*)status;
+// Connected and ready
+- (void)showConnected;
 @end
 
 @implementation FoldTrackpadOnlyView {
     FoldTrackpadSurface* _surface;
-    UILabel* _title;
-    UILabel* _status;
+    CAShapeLayer* _corner;          // right-click corner
+    CAShapeLayer* _cornerEdge;      // its soft edge
+    UIImageView* _cornerGlyph;
+    UIBezierPath* _cornerPath;      // in _surface's coordinates
+    UIButton* _keyboardButton;
+    UIButton* _statusChip;
+    UIView* _statusDot;
+    UILabel* _statusLabel;
+    UIImageView* _statusGlyph;
     UILabel* _hint;
-    UIView* _bar;
-    NSArray<UIButton*>* _buttons;
+    BOOL _hintDismissed;
+    NSString* _appName;
     CGRect _keyboardFrame;
-}
-
-- (UIButton*)barButton:(NSString*)title symbol:(NSString*)symbol action:(SEL)action tag:(NSInteger)tag {
-    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.tag = tag;
-    button.tintColor = [UIColor colorWithWhite:0.92 alpha:1.0];
-    button.backgroundColor = [UIColor colorWithWhite:0.17 alpha:1.0];
-    button.layer.cornerRadius = 12;
-    button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    [button setTitle:title forState:UIControlStateNormal];
-    if (@available(iOS 13.0, *)) {
-        UIImage* image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium]];
-        if (image != nil) {
-            [button setImage:image forState:UIControlStateNormal];
-            button.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
-        }
-    }
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return button;
+    BOOL _keyboardUp;
 }
 
 - (instancetype)initWithAppName:(NSString*)appName {
     self = [super initWithFrame:CGRectMake(0, 0, 320, 480)];
     if (self) {
-        self.backgroundColor = [UIColor colorWithWhite:0.05 alpha:1.0];
+        _appName = appName.length > 0 ? appName : @"PC";
+        self.backgroundColor = FoldColorTrackpad();
         self.multipleTouchEnabled = YES;
 
         _surface = [[FoldTrackpadSurface alloc] init];
         _surface.clickHaptics = YES;
-        _surface.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
-        _surface.layer.cornerRadius = 18;
+        _surface.backgroundColor = FoldColorTrackpad();
         [self addSubview:_surface];
 
-        _title = [[UILabel alloc] init];
-        _title.text = @"Trackpad";
-        _title.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
-        _title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-        _title.userInteractionEnabled = NO;
-        [_surface addSubview:_title];
+        // The right-click corner is drawn into the trackpad itself: moves can
+        // start on it like anywhere else, and a tap on it right clicks
+        _corner = [CAShapeLayer layer];
+        _corner.fillColor = FoldColorTrackpadCorner().CGColor;
+        [_surface.layer addSublayer:_corner];
+        _cornerEdge = [CAShapeLayer layer];
+        _cornerEdge.fillColor = nil;
+        _cornerEdge.strokeColor = [UIColor colorWithWhite:1 alpha:0.85].CGColor;
+        _cornerEdge.lineWidth = 1;
+        [_surface.layer addSublayer:_cornerEdge];
+        _cornerGlyph = [[UIImageView alloc] initWithImage:FoldSymbolFallback(@[@"contextualmenu.and.cursorarrow", @"cursorarrow.click", @"ellipsis"], 15, UIImageSymbolWeightMedium)];
+        _cornerGlyph.tintColor = FoldColorTertiaryText();
+        _cornerGlyph.userInteractionEnabled = NO;
+        [_surface addSubview:_cornerGlyph];
 
-        _status = [[UILabel alloc] init];
-        _status.text = [NSString stringWithFormat:@"Connecting to %@...", appName ?: @"PC"];
-        _status.textColor = [UIColor colorWithWhite:0.55 alpha:1.0];
-        _status.font = [UIFont systemFontOfSize:12];
-        _status.userInteractionEnabled = NO;
-        [_surface addSubview:_status];
+        __weak FoldTrackpadOnlyView* weakSelf = self;
+        _surface.buttonForTap = ^int(CGPoint point) {
+            FoldTrackpadOnlyView* strongSelf = weakSelf;
+            if (strongSelf != nil && [strongSelf->_cornerPath containsPoint:point]) {
+                [strongSelf flashCorner];
+                return BUTTON_RIGHT;
+            }
+            return BUTTON_LEFT;
+        };
+        _surface.keyboardHandler = ^{
+            [weakSelf keyboardTapped];
+        };
+        _surface.touchHandler = ^{
+            [weakSelf dismissHint];
+        };
 
         _hint = [[UILabel alloc] init];
         _hint.numberOfLines = 0;
         _hint.textAlignment = NSTextAlignmentCenter;
-        _hint.textColor = [UIColor colorWithWhite:0.40 alpha:1.0];
-        _hint.font = [UIFont systemFontOfSize:13];
-        _hint.text = @"Move with one finger\nTap to click, tap with two fingers to right-click\nScroll with two fingers\nPress and hold, then move, to drag";
+        _hint.textColor = FoldColorTertiaryText();
+        _hint.font = FoldFont(13, UIFontWeightMedium);
+        _hint.text = @"Move with one finger, tap to click\nScroll with two fingers\nTap the corner or with two fingers to right-click\nDouble-tap with two fingers for the keyboard";
         _hint.userInteractionEnabled = NO;
         [_surface addSubview:_hint];
 
-        _bar = [[UIView alloc] init];
-        [self addSubview:_bar];
-        _buttons = @[
-            [self barButton:@"Keyboard" symbol:@"keyboard" action:@selector(keyboardTapped) tag:0],
-            [self barButton:@"Left" symbol:@"computermouse" action:@selector(mouseTapped:) tag:BUTTON_LEFT],
-            [self barButton:@"Right" symbol:@"contextualmenu.and.cursorarrow" action:@selector(mouseTapped:) tag:BUTTON_RIGHT],
-            [self barButton:@"Menu" symbol:@"line.3.horizontal" action:@selector(menuTapped) tag:0],
-        ];
-        for (UIButton* button in _buttons) {
-            [_bar addSubview:button];
-        }
+        // Keyboard: a round button in the bottom-left corner
+        _keyboardButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _keyboardButton.backgroundColor = FoldColorCard();
+        _keyboardButton.tintColor = FoldColorText();
+        [_keyboardButton setImage:FoldSymbol(@"keyboard", 19, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
+        _keyboardButton.accessibilityLabel = @"Show keyboard";
+        FoldApplyShadow(_keyboardButton.layer, 12, 0.12);
+        [_keyboardButton addTarget:self action:@selector(keyboardTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_keyboardButton addTarget:self action:@selector(controlPressed:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [_keyboardButton addTarget:self action:@selector(controlReleased:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        [self addSubview:_keyboardButton];
+
+        // Status chip: connection state, and the way to settings and Disconnect
+        _statusChip = [UIButton buttonWithType:UIButtonTypeCustom];
+        _statusChip.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.94];
+        _statusChip.accessibilityLabel = @"Settings";
+        FoldApplyShadow(_statusChip.layer, 10, 0.08);
+        [_statusChip addTarget:self action:@selector(menuTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_statusChip addTarget:self action:@selector(controlPressed:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [_statusChip addTarget:self action:@selector(controlReleased:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        _statusDot = [[UIView alloc] init];
+        _statusDot.userInteractionEnabled = NO;
+        _statusDot.layer.cornerRadius = 4;
+        _statusDot.backgroundColor = FoldColorWarning();
+        [_statusChip addSubview:_statusDot];
+        _statusLabel = [[UILabel alloc] init];
+        _statusLabel.userInteractionEnabled = NO;
+        _statusLabel.font = FoldFont(13, UIFontWeightSemibold);
+        _statusLabel.textColor = FoldColorText();
+        _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _statusLabel.text = [NSString stringWithFormat:@"Connecting to %@…", _appName];
+        [_statusChip addSubview:_statusLabel];
+        _statusGlyph = [[UIImageView alloc] initWithImage:FoldSymbol(@"slider.horizontal.3", 12, UIImageSymbolWeightSemibold)];
+        _statusGlyph.tintColor = FoldColorSecondaryText();
+        _statusGlyph.contentMode = UIViewContentModeScaleAspectFit;
+        _statusGlyph.userInteractionEnabled = NO;
+        [_statusChip addSubview:_statusGlyph];
+        [self addSubview:_statusChip];
+
         _keyboardFrame = CGRectZero;
         // Pinned to the keyboard's top edge, so every keyboard move lays us out
         UIView* tracker = [[UIView alloc] init];
@@ -432,7 +511,7 @@
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
-// Shrink the trackpad and lift the button bar above the iPhone keyboard
+// Shrink the trackpad and lift the controls above the iPhone keyboard
 - (void)keyboardWillChange:(NSNotification*)note {
     NSDictionary* info = note.userInfo;
     CGRect frame = CGRectZero;
@@ -466,11 +545,19 @@
 }
 
 - (void)setStatus:(NSString*)status {
-    _status.text = status;
+    _statusDot.backgroundColor = FoldColorWarning();
+    _statusLabel.text = status.length > 0 ? status : [NSString stringWithFormat:@"Connecting to %@…", _appName];
+    [self setNeedsLayout];
+}
+
+- (void)showConnected {
+    _statusDot.backgroundColor = FoldColorSuccess();
+    _statusLabel.text = _appName;
     [self setNeedsLayout];
 }
 
 - (void)keyboardTapped {
+    [self dismissHint];
     if (self.keyboardHandler) {
         self.keyboardHandler();
     }
@@ -482,49 +569,132 @@
     }
 }
 
-- (void)mouseTapped:(UIButton*)sender {
-    [_surface click:(int)sender.tag];
+- (void)controlPressed:(UIButton*)sender {
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        sender.transform = CGAffineTransformMakeScale(0.94, 0.94);
+        sender.alpha = 0.85;
+    } completion:nil];
+}
+
+- (void)controlReleased:(UIButton*)sender {
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        sender.transform = CGAffineTransformIdentity;
+        sender.alpha = 1;
+    } completion:nil];
+}
+
+// A right click in the corner darkens it for a moment
+- (void)flashCorner {
+    CABasicAnimation* flash = [CABasicAnimation animationWithKeyPath:@"fillColor"];
+    flash.fromValue = (__bridge id)FoldColorTrackpadCornerPressed().CGColor;
+    flash.toValue = (__bridge id)FoldColorTrackpadCorner().CGColor;
+    flash.duration = 0.35;
+    flash.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [_corner addAnimation:flash forKey:@"flash"];
+}
+
+// The instructions go away once the trackpad is in use
+- (void)dismissHint {
+    if (_hintDismissed) {
+        return;
+    }
+    _hintDismissed = YES;
+    UILabel* hint = _hint;
+    [UIView animateWithDuration:0.5 delay:0.8 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        hint.alpha = 0;
+    } completion:nil];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
-    if (area.size.width < 120 || area.size.height < 160) {
+    CGRect bounds = self.bounds;
+    if (bounds.size.width < 120 || bounds.size.height < 160) {
         return;
     }
+    UIEdgeInsets safe = self.safeAreaInsets;
     // Stop above the keyboard while it is open. UIKit's keyboard layout
     // guide is the source of truth; the notification's frame is the fallback.
-    CGFloat kbTop = CGRectGetMaxY(self.bounds);
+    CGFloat kbTop = CGRectGetMaxY(bounds);
     CGRect guide = self.keyboardLayoutGuide.layoutFrame;
-    if (CGRectGetHeight(guide) > self.safeAreaInsets.bottom + 1) {
+    if (CGRectGetHeight(guide) > safe.bottom + 1) {
         kbTop = CGRectGetMinY(guide);
     }
     else if (!CGRectIsEmpty(_keyboardFrame)) {
         kbTop = CGRectGetMinY(_keyboardFrame);
     }
-    if (kbTop < CGRectGetMaxY(area)) {
-        area.size.height = MAX(kbTop - area.origin.y, 120);
-    }
-    CGFloat pad = 10;
-    area = CGRectInset(area, pad, pad);
+    BOOL keyboardUp = kbTop < CGRectGetMaxY(bounds) - 1;
+    CGFloat height = keyboardUp ? MAX(kbTop - CGRectGetMinY(bounds), 120) : bounds.size.height;
 
-    CGFloat barHeight = 48;
-    CGRect barFrame = CGRectMake(area.origin.x, CGRectGetMaxY(area) - barHeight, area.size.width, barHeight);
-    _bar.frame = barFrame;
-    CGFloat gap = 8;
-    CGFloat bw = floor((barFrame.size.width - gap * (_buttons.count - 1)) / _buttons.count);
-    for (NSUInteger i = 0; i < _buttons.count; i++) {
-        _buttons[i].frame = CGRectMake(i * (bw + gap), 0, bw, barHeight);
+    // Edge to edge: the trackpad also runs under the status strip, the camera
+    // and the home indicator. Only the controls keep clear of them.
+    _surface.frame = CGRectMake(CGRectGetMinX(bounds), CGRectGetMinY(bounds), bounds.size.width, height);
+    CGSize s = _surface.bounds.size;
+    CGFloat margin = 16;
+    // Lowest point for controls: above the home indicator, or the keyboard
+    CGFloat bottom = s.height - (keyboardUp ? 0 : safe.bottom);
+
+    // Right-click corner: a right triangle in the bottom-right corner. The
+    // screen's rounded corner trims its tip, which is what makes it look like
+    // part of the trackpad rather than a button on top of it.
+    CGFloat leg = floor(MIN(MAX(MIN(s.width, s.height) * 0.3, 104), 150));
+    leg = MIN(leg, floor(s.height * 0.45));
+    UIBezierPath* corner = [UIBezierPath bezierPath];
+    [corner moveToPoint:CGPointMake(s.width, s.height - leg)];
+    [corner addLineToPoint:CGPointMake(s.width, s.height)];
+    [corner addLineToPoint:CGPointMake(s.width - leg, s.height)];
+    [corner closePath];
+    _cornerPath = corner;
+    UIBezierPath* edge = [UIBezierPath bezierPath];
+    [edge moveToPoint:CGPointMake(s.width, s.height - leg)];
+    [edge addLineToPoint:CGPointMake(s.width - leg, s.height)];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _corner.frame = _surface.bounds;
+    _corner.path = corner.CGPath;
+    _cornerEdge.frame = _surface.bounds;
+    _cornerEdge.path = edge.CGPath;
+    [CATransaction commit];
+    [_cornerGlyph sizeToFit];
+    _cornerGlyph.center = CGPointMake(s.width - leg * 0.36, MIN(s.height - leg * 0.36, bottom - 12));
+
+    // Keyboard button: bottom-left corner
+    CGFloat key = 52;
+    _keyboardButton.bounds = CGRectMake(0, 0, key, key);
+    _keyboardButton.center = CGPointMake(MAX(safe.left, 0) + margin + key / 2, bottom - margin - key / 2);
+    _keyboardButton.layer.cornerRadius = key / 2;
+    _keyboardButton.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, key, key)].CGPath;
+    if (keyboardUp != _keyboardUp) {
+        _keyboardUp = keyboardUp;
+        UIImage* image = FoldSymbol(keyboardUp ? @"keyboard.chevron.compact.down" : @"keyboard", 19, UIImageSymbolWeightMedium);
+        if (image != nil) {
+            [_keyboardButton setImage:image forState:UIControlStateNormal];
+        }
+        _keyboardButton.accessibilityLabel = keyboardUp ? @"Hide keyboard" : @"Show keyboard";
     }
 
-    _surface.frame = CGRectMake(area.origin.x, area.origin.y, area.size.width, CGRectGetMinY(barFrame) - gap - area.origin.y);
-    CGRect s = _surface.bounds;
-    _title.frame = CGRectMake(16, 12, s.size.width - 32, 20);
-    _status.frame = CGRectMake(16, 32, s.size.width - 32, 16);
-    CGSize hintSize = [_hint sizeThatFits:CGSizeMake(s.size.width - 40, CGFLOAT_MAX)];
-    _hint.frame = CGRectMake(20, floor((s.size.height - hintSize.height) / 2), s.size.width - 40, hintSize.height);
-    // Hide the instructions when there isn't room (keyboard open in landscape)
-    _hint.hidden = s.size.height < hintSize.height + 120;
+    // Status chip: top-left, clear of the camera and any status bubble
+    CGFloat chipH = 32;
+    CGFloat dot = 8, glyph = 14, pad = 12;
+    CGSize textSize = [_statusLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, chipH)];
+    CGFloat maxChipW = MAX(s.width - MAX(safe.left, 0) - MAX(safe.right, 0) - margin * 2, 120);
+    CGFloat chipW = MIN(pad + dot + 8 + ceil(textSize.width) + 10 + glyph + pad, maxChipW);
+    CGRect chip = CGRectMake(MAX(safe.left, 0) + margin, MAX(safe.top, 0) + 12, chipW, chipH);
+    chip = FoldFrameAvoidingOcclusions(chip, FoldOcclusionFrames(self), 6);
+    // Keep the original transform out of the frame math while it is pressed
+    _statusChip.bounds = CGRectMake(0, 0, chip.size.width, chip.size.height);
+    _statusChip.center = CGPointMake(CGRectGetMidX(chip), CGRectGetMidY(chip));
+    _statusChip.layer.cornerRadius = chipH / 2;
+    _statusChip.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, chipW, chipH) cornerRadius:chipH / 2].CGPath;
+    _statusDot.frame = CGRectMake(pad, (chipH - dot) / 2, dot, dot);
+    CGFloat labelX = pad + dot + 8;
+    _statusLabel.frame = CGRectMake(labelX, 0, MAX(chipW - labelX - 10 - glyph - pad, 20), chipH);
+    _statusGlyph.frame = CGRectMake(chipW - pad - glyph, (chipH - glyph) / 2, glyph, glyph);
+
+    // Instructions in the middle until the trackpad is first used
+    CGFloat hintW = MIN(s.width - 48, 340);
+    CGSize hintSize = [_hint sizeThatFits:CGSizeMake(hintW, CGFLOAT_MAX)];
+    _hint.frame = CGRectMake(floor((s.width - hintW) / 2), floor((s.height - hintSize.height) / 2), hintW, ceil(hintSize.height));
+    _hint.hidden = keyboardUp || s.height < hintSize.height + 220;
 }
 
 @end
@@ -636,9 +806,23 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     _stageLabel = [[UILabel alloc] init];
     [_stageLabel setUserInteractionEnabled:NO];
     [_stageLabel setText:[NSString stringWithFormat:@"Starting %@...", self.streamConfig.appName]];
-    [_stageLabel sizeToFit];
     _stageLabel.textAlignment = NSTextAlignmentCenter;
+#if TARGET_OS_TV
+    [_stageLabel sizeToFit];
     _stageLabel.textColor = [UIColor whiteColor];
+#else
+    // Fold build: a light chip, readable over the light connecting screen
+    // and over video alike
+    _stageLabel.textColor = FoldColorText();
+    _stageLabel.font = FoldFont(15, UIFontWeightSemibold);
+    _stageLabel.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.96];
+    _stageLabel.layer.cornerRadius = 18;
+    _stageLabel.layer.borderWidth = 0.5;
+    _stageLabel.layer.borderColor = FoldColorSeparator().CGColor;
+    _stageLabel.clipsToBounds = YES;
+    [self foldSizeStageLabel];
+    self.view.backgroundColor = self.streamConfig.foldTrackpadOnly ? FoldColorTrackpad() : FoldColorBackground();
+#endif
     _stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2);
     
     _spinner = [[UIActivityIndicatorView alloc] init];
@@ -646,7 +830,8 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
 #if TARGET_OS_TV
     [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleWhiteLarge];
 #else
-    [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleWhite];
+    [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleLarge];
+    _spinner.color = FoldColorSecondaryText();
 #endif
     [_spinner sizeToFit];
     [_spinner startAnimating];
@@ -697,8 +882,13 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     [_tipLabel setText:@"Tip: Swipe from the left edge for settings and Disconnect"];
 #endif
     
-    [_tipLabel sizeToFit];
+#if TARGET_OS_TV
     _tipLabel.textColor = [UIColor whiteColor];
+#else
+    _tipLabel.textColor = FoldColorSecondaryText();
+    _tipLabel.font = FoldFont(13, UIFontWeightMedium);
+#endif
+    [_tipLabel sizeToFit];
     _tipLabel.textAlignment = NSTextAlignmentCenter;
     _tipLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height * 0.9);
     
@@ -1199,6 +1389,18 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     [opQueue addOperation:_streamMan];
 }
 
+// The stage text sits in a chip: size it to the text plus some padding
+- (void)foldSizeStageLabel {
+    [_stageLabel sizeToFit];
+#if !TARGET_OS_TV
+    CGRect bounds = _stageLabel.bounds;
+    CGFloat maxWidth = MAX(self.view.bounds.size.width - 32, 120);
+    _stageLabel.bounds = CGRectMake(0, 0, MIN(ceil(bounds.size.width) + 32, maxWidth), MAX(ceil(bounds.size.height) + 16, 36));
+    _stageLabel.adjustsFontSizeToFitWidth = YES;
+    _stageLabel.minimumScaleFactor = 0.75;
+#endif
+}
+
 - (void)showStageText:(NSString*)text {
 #if !TARGET_OS_TV
     if (_trackpadOnlyView != nil) {
@@ -1207,7 +1409,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     }
 #endif
     [_stageLabel setText:text];
-    [_stageLabel sizeToFit];
+    [self foldSizeStageLabel];
     _stageLabel.center = CGPointMake(CGRectGetMidX([self streamContainer].frame), CGRectGetMidY([self streamContainer].frame));
     _stageLabel.hidden = NO;
     [self.view bringSubviewToFront:_stageLabel];
@@ -1364,7 +1566,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         self->_stageLabel.hidden = YES;
         self->_tipLabel.hidden = YES;
 #if !TARGET_OS_TV
-        [self->_trackpadOnlyView setStatus:[NSString stringWithFormat:@"Connected to %@ (video off)", self.streamConfig.appName]];
+        [self->_trackpadOnlyView showConnected];
 #endif
         
         [self->_streamView showOnScreenControls];
@@ -1465,12 +1667,19 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     if (_toastLabel == nil) {
         _toastLabel = [[UILabel alloc] init];
         _toastLabel.userInteractionEnabled = NO;
+#if TARGET_OS_TV
         _toastLabel.textColor = [UIColor whiteColor];
+        _toastLabel.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.85];
+#else
+        _toastLabel.textColor = FoldColorText();
+        _toastLabel.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.96];
+        _toastLabel.layer.borderWidth = 0.5;
+        _toastLabel.layer.borderColor = FoldColorSeparator().CGColor;
+#endif
         _toastLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
         _toastLabel.textAlignment = NSTextAlignmentCenter;
         _toastLabel.numberOfLines = 0;
-        _toastLabel.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.85];
-        _toastLabel.layer.cornerRadius = 14;
+        _toastLabel.layer.cornerRadius = 16;
         _toastLabel.clipsToBounds = YES;
     }
     [_toastLabel.layer removeAllAnimations];
@@ -1606,8 +1815,11 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         NSString* lowerCase = [NSString stringWithFormat:@"%s in progress...", stageName];
         NSString* titleCase = [[[lowerCase substringToIndex:1] uppercaseString] stringByAppendingString:[lowerCase substringFromIndex:1]];
         [self->_stageLabel setText:titleCase];
-        [self->_stageLabel sizeToFit];
+        [self foldSizeStageLabel];
         self->_stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self->_stageLabel.center.y);
+#if !TARGET_OS_TV
+        [self->_trackpadOnlyView setStatus:titleCase];
+#endif
     });
 }
 
@@ -1769,6 +1981,11 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     [_staleVideoLayers removeAllObjects];
     
     [_spinner stopAnimating];
+#if !TARGET_OS_TV
+    if (_trackpadOnlyView != nil) {
+        return;
+    }
+#endif
     [self.view setBackgroundColor:[UIColor blackColor]];
 }
 
