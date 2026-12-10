@@ -56,6 +56,11 @@
 @property (nonatomic, copy) void (^keyboardHandler)(void);
 // Every new touch on the trackpad
 @property (nonatomic, copy) void (^touchHandler)(void);
+// A strip (in this view's coordinates) where one finger scrolls the way two
+// fingers do elsewhere. Empty for none.
+@property (nonatomic) CGRect scrollStripFrame;
+// The scroll strip started or stopped scrolling
+@property (nonatomic, copy) void (^scrollStripHandler)(BOOL active);
 - (void)click:(int)button;
 @end
 
@@ -70,6 +75,11 @@
     UIImpactFeedbackGenerator* _haptic;
     UITapGestureRecognizer* _twoTap;
     UITapGestureRecognizer* _twoDoubleTap;
+    UIPanGestureRecognizer* _move;
+    UIPanGestureRecognizer* _stripScroll;
+    UILongPressGestureRecognizer* _drag;
+    CGPoint _touchStart;
+    BOOL _touchStartInStrip;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -80,6 +90,12 @@
         UIPanGestureRecognizer* move = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadMoved:)];
         move.maximumNumberOfTouches = 1;
         [self addGestureRecognizer:move];
+        _move = move;
+
+        // One finger in the scroll strip scrolls like two fingers
+        _stripScroll = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadStripScrolled:)];
+        _stripScroll.maximumNumberOfTouches = 1;
+        [self addGestureRecognizer:_stripScroll];
 
         UIPanGestureRecognizer* scroll = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadScrolled:)];
         scroll.minimumNumberOfTouches = 2;
@@ -104,8 +120,22 @@
         drag.minimumPressDuration = 0.35;
         [self addGestureRecognizer:drag];
         [move requireGestureRecognizerToFail:drag];
+        _drag = drag;
     }
     return self;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer*)g {
+    // A finger that lands in the scroll strip only scrolls: it doesn't move
+    // the pointer or start a drag
+    BOOL inStrip = _touchStartInStrip && g.numberOfTouches <= 1;
+    if (g == _stripScroll) {
+        return inStrip;
+    }
+    if ((g == _move || g == _drag) && inStrip) {
+        return NO;
+    }
+    return [super gestureRecognizerShouldBegin:g];
 }
 
 - (void)setKeyboardHandler:(void (^)(void))keyboardHandler {
@@ -203,6 +233,39 @@
     }
 }
 
+- (void)trackpadStripScrolled:(UIPanGestureRecognizer*)g {
+    CGPoint t = [g translationInView:self];
+    switch (g.state) {
+        case UIGestureRecognizerStateBegan:
+            [self stopGlide];
+            _lastScroll = t;
+            if (self.scrollStripHandler) {
+                self.scrollStripHandler(YES);
+            }
+            break;
+        case UIGestureRecognizerStateChanged:
+            // Up and down only, so a slightly slanted swipe doesn't scroll sideways
+            [self scrollByDelta:CGPointMake(0, t.y - _lastScroll.y)];
+            _lastScroll = t;
+            break;
+        default: {
+            if (g.state == UIGestureRecognizerStateEnded) {
+                CGPoint v = [g velocityInView:self];
+                if (fabs(v.y) > 150) {
+                    [self stopGlide];
+                    _glideVelocity = CGPointMake(0, v.y);
+                    _glide = [CADisplayLink displayLinkWithTarget:self selector:@selector(glideStep:)];
+                    [_glide addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+                }
+            }
+            if (self.scrollStripHandler) {
+                self.scrollStripHandler(NO);
+            }
+            break;
+        }
+    }
+}
+
 - (void)glideStep:(CADisplayLink*)link {
     CFTimeInterval dt = link.targetTimestamp - link.timestamp;
     if (dt <= 0 || dt > 0.1) {
@@ -224,6 +287,11 @@
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     // Touching the trackpad stops a glide, like touching the glass on iOS
     [self stopGlide];
+    if ([[event touchesForView:self] count] <= touches.count) {
+        // The first finger down decides whether this is a strip scroll
+        _touchStart = [[touches anyObject] locationInView:self];
+        _touchStartInStrip = !CGRectIsEmpty(_scrollStripFrame) && CGRectContainsPoint(_scrollStripFrame, _touchStart);
+    }
     if (self.touchHandler) {
         self.touchHandler();
     }
@@ -385,6 +453,7 @@
     CAShapeLayer* _cornerEdge;      // its soft edge
     UIImageView* _cornerGlyph;
     UIBezierPath* _cornerPath;      // in _surface's coordinates
+    UIView* _scrollStrip;           // thin scroll bar on the right edge
     UIButton* _keyboardButton;
     UIButton* _statusChip;
     UIView* _statusDot;
@@ -440,12 +509,31 @@
             [weakSelf dismissHint];
         };
 
+        // Scroll strip: a thin bar along the right edge. One finger on it
+        // scrolls like two fingers anywhere else.
+        _scrollStrip = [[UIView alloc] init];
+        _scrollStrip.backgroundColor = FoldColorTrackpadCorner();
+        _scrollStrip.userInteractionEnabled = NO;
+        _scrollStrip.accessibilityLabel = @"Scroll strip";
+        [_surface addSubview:_scrollStrip];
+        _surface.scrollStripHandler = ^(BOOL active) {
+            FoldTrackpadOnlyView* strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            UIView* strip = strongSelf->_scrollStrip;
+            [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+                strip.backgroundColor = active ? FoldColorTrackpadCornerPressed() : FoldColorTrackpadCorner();
+                strip.transform = active ? CGAffineTransformMakeScale(1.6, 1) : CGAffineTransformIdentity;
+            } completion:nil];
+        };
+
         _hint = [[UILabel alloc] init];
         _hint.numberOfLines = 0;
         _hint.textAlignment = NSTextAlignmentCenter;
         _hint.textColor = FoldColorTertiaryText();
         _hint.font = FoldFont(13, UIFontWeightMedium);
-        _hint.text = @"Move with one finger, tap to click\nScroll with two fingers\nTap the corner or with two fingers to right-click\nDouble-tap with two fingers for the keyboard";
+        _hint.text = @"Move with one finger, tap to click\nScroll with two fingers, or one finger on the right edge\nTap the corner or with two fingers to right-click\nDouble-tap with two fingers for the keyboard";
         _hint.userInteractionEnabled = NO;
         [_surface addSubview:_hint];
 
@@ -656,6 +744,25 @@
     [CATransaction commit];
     [_cornerGlyph sizeToFit];
     _cornerGlyph.center = CGPointMake(s.width - leg * 0.36, MIN(s.height - leg * 0.36, bottom - 12));
+
+    // Scroll strip: thin bar inside the right safe edge, from the top down to
+    // just above the right-click corner. Its touch area is wider than the bar.
+    CGFloat stripRight = s.width - MAX(safe.right, 0) - 8;
+    CGFloat stripTouch = 36;
+    CGFloat stripTop = MAX(safe.top, 0) + 16;
+    // Where the corner's slanted edge crosses the strip's right side
+    CGFloat stripBottom = MIN(s.height - leg + (s.width - stripRight), bottom) - 14;
+    if (stripBottom - stripTop >= 80) {
+        _surface.scrollStripFrame = CGRectMake(stripRight - stripTouch, stripTop, stripTouch, stripBottom - stripTop);
+        CGFloat barW = 4;
+        _scrollStrip.hidden = NO;
+        _scrollStrip.transform = CGAffineTransformIdentity;
+        _scrollStrip.frame = CGRectMake(stripRight - barW, stripTop, barW, stripBottom - stripTop);
+        _scrollStrip.layer.cornerRadius = barW / 2;
+    } else {
+        _surface.scrollStripFrame = CGRectZero;
+        _scrollStrip.hidden = YES;
+    }
 
     // Keyboard button: bottom-left corner
     CGFloat key = 52;
