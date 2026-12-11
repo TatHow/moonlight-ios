@@ -383,7 +383,7 @@
         _trackpad.backgroundColor = FoldColorTrackpad();
         FoldRoundCorners(_trackpad.layer, 14);
         _trackpad.layer.borderWidth = 1;
-        _trackpad.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.6].CGColor;
+        _trackpad.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.08].CGColor;
         [self addSubview:_trackpad];
     }
     return self;
@@ -485,7 +485,7 @@
         [_surface.layer addSublayer:_corner];
         _cornerEdge = [CAShapeLayer layer];
         _cornerEdge.fillColor = nil;
-        _cornerEdge.strokeColor = [UIColor colorWithWhite:1 alpha:0.85].CGColor;
+        _cornerEdge.strokeColor = [UIColor colorWithWhite:1 alpha:0.1].CGColor;
         _cornerEdge.lineWidth = 1;
         [_surface.layer addSublayer:_cornerEdge];
         _cornerGlyph = [[UIImageView alloc] initWithImage:FoldSymbolFallback(@[@"contextualmenu.and.cursorarrow", @"cursorarrow.click", @"ellipsis"], 15, UIImageSymbolWeightMedium)];
@@ -539,11 +539,12 @@
 
         // Keyboard: a round button in the bottom-left corner
         _keyboardButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _keyboardButton.backgroundColor = FoldColorCard();
+        _keyboardButton.bounds = CGRectMake(0, 0, 52, 52);
+        FoldAddGlass(_keyboardButton, 26);
         _keyboardButton.tintColor = FoldColorText();
         [_keyboardButton setImage:FoldSymbol(@"keyboard", 19, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
         _keyboardButton.accessibilityLabel = @"Show keyboard";
-        FoldApplyShadow(_keyboardButton.layer, 12, 0.12);
+        FoldApplyShadow(_keyboardButton.layer, 12, 0.35);
         [_keyboardButton addTarget:self action:@selector(keyboardTapped) forControlEvents:UIControlEventTouchUpInside];
         [_keyboardButton addTarget:self action:@selector(controlPressed:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
         [_keyboardButton addTarget:self action:@selector(controlReleased:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
@@ -551,9 +552,10 @@
 
         // Status chip: connection state, and the way to settings and Disconnect
         _statusChip = [UIButton buttonWithType:UIButtonTypeCustom];
-        _statusChip.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.94];
+        _statusChip.bounds = CGRectMake(0, 0, 160, 32);
+        FoldAddGlass(_statusChip, 16);
         _statusChip.accessibilityLabel = @"Settings";
-        FoldApplyShadow(_statusChip.layer, 10, 0.08);
+        FoldApplyShadow(_statusChip.layer, 10, 0.3);
         [_statusChip addTarget:self action:@selector(menuTapped) forControlEvents:UIControlEventTouchUpInside];
         [_statusChip addTarget:self action:@selector(controlPressed:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
         [_statusChip addTarget:self action:@selector(controlReleased:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
@@ -922,7 +924,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
     // and over video alike
     _stageLabel.textColor = FoldColorText();
     _stageLabel.font = FoldFont(15, UIFontWeightSemibold);
-    _stageLabel.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.96];
+    _stageLabel.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.9];
     _stageLabel.layer.cornerRadius = 18;
     _stageLabel.layer.borderWidth = 0.5;
     _stageLabel.layer.borderColor = FoldColorSeparator().CGColor;
@@ -1779,7 +1781,7 @@ typedef NS_ENUM(NSInteger, FoldLayout) {
         _toastLabel.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.85];
 #else
         _toastLabel.textColor = FoldColorText();
-        _toastLabel.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.96];
+        _toastLabel.backgroundColor = [FoldColorCard() colorWithAlphaComponent:0.9];
         _toastLabel.layer.borderWidth = 0.5;
         _toastLabel.layer.borderColor = FoldColorSeparator().CGColor;
 #endif

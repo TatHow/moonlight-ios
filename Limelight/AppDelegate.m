@@ -36,7 +36,7 @@
     
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
     // Fold build: one light look everywhere (alerts and the keyboard too)
-    self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.window.tintColor = FoldColorAccent();
     self.window.backgroundColor = FoldColorBackground();
     self.window.rootViewController = [storyboard instantiateInitialViewController];
