@@ -8,6 +8,9 @@ on:
         description: "macOS runner label (xcode-27 has the iOS 27 SDK and the iPhone Duo simulator)"
         default: xcode-27
         required: true
+      sidestore_team_id:
+        description: "Apple team ID SideStore adds to the bundle ID (for the SideStore watch IPA)"
+        required: false
 
 concurrency:
   group: ipa-${{ github.ref }}
@@ -15,9 +18,13 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 env:
   BUNDLE_ID: com.tathow.moonlightfold
+  # SideStore installs the app as $BUNDLE_ID.<team ID> but leaves the watch
+  # app's IDs alone, so a SideStore watch IPA has to carry them pre-suffixed.
+  SIDESTORE_TEAM_ID: ${{ inputs.sidestore_team_id || vars.SIDESTORE_TEAM_ID || 'YWLRYTM465' }}
 
 jobs:
   ipa:
@@ -74,7 +81,8 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             build | tee build.log | grep -E "error:|warning: .*deprecated|\*\* BUILD" || true
-          test -d build/Build/Products/Release-iphoneos/Moonlight.app
+          # The .app folder can exist without its executable when compiling fails
+          test -f build/Build/Products/Release-iphoneos/Moonlight.app/Moonlight
 
       - name: Report build errors
         if: failure()
@@ -84,18 +92,84 @@ jobs:
             echo "::error title=Build errors::${msg}"
           fi
 
+      # Apple Watch touchpad companion (MoonlightWatch/). Built separately for
+      # watchOS and embedded in Moonlight.app/Watch, so the iPhone project file
+      # stays untouched. If it fails, the iPhone IPA still ships without it.
+      - name: Build Apple Watch app
+        id: watch
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          if ! xcodebuild -showsdks | grep -q watchos; then
+            xcodebuild -downloadPlatform watchOS
+          fi
+          APP=build/Build/Products/Release-iphoneos/Moonlight.app
+          VER=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")
+          xcodebuild \
+            -project MoonlightWatch/MoonlightWatch.xcodeproj \
+            -target MoonlightWatch \
+            -configuration Release \
+            -sdk watchos \
+            SYMROOT="$PWD/build-watch/Products" \
+            OBJROOT="$PWD/build-watch/Intermediates" \
+            COMPANION_BUNDLE_ID="$BUNDLE_ID" \
+            MARKETING_VERSION="$VER" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee watch-build.log | grep -E "error:|\*\* BUILD" || true
+          WAPP=build-watch/Products/Release-watchos/MoonlightWatch.app
+          test -d "$WAPP"
+          info=$(printf "bundle %s | companion %s | version %s (%s) | archs %s" \
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$WAPP/Info.plist")" \
+            "$(/usr/libexec/PlistBuddy -c 'Print WKCompanionAppBundleIdentifier' "$WAPP/Info.plist")" \
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$WAPP/Info.plist")" \
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$WAPP/Info.plist")" \
+            "$(lipo -archs "$WAPP/MoonlightWatch")")
+          echo "::notice title=Watch app::$info"
+
+      - name: Report watch build errors
+        if: steps.watch.outcome == 'failure'
+        run: |
+          if [ -f watch-build.log ]; then
+            msg=$( (grep -E "error:|\*\* BUILD" watch-build.log || tail -n 40 watch-build.log) | tail -n 60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::warning title=Watch app not included::${msg}"
+          else
+            echo "::warning title=Watch app not included::watchOS build did not run"
+          fi
+
+      # Two IPAs: the main one has no Watch app, because SideStore, AltStore and
+      # iloader rename the app's bundle ID without updating the watch app's
+      # WKCompanionAppBundleIdentifier, so iOS refuses the install. The -watch
+      # IPA embeds the Apple Watch touchpad for signers that handle watch apps
+      # (Sideloadly, a developer account in Xcode).
       - name: Package IPA
         run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
           mkdir -p out/Payload
           cp -R build/Build/Products/Release-iphoneos/Moonlight.app out/Payload/
-          cd out
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          zip -qry "../Moonlight-Fold-${SHORT_SHA}-unsigned.ipa" Payload
-          cd ..
+          (cd out && zip -qry "../Moonlight-Fold-${SHORT_SHA}-unsigned.ipa" Payload)
+          WAPP=build-watch/Products/Release-watchos/MoonlightWatch.app
+          if [ -d "$WAPP" ]; then
+            mkdir -p out/Payload/Moonlight.app/Watch
+            cp -R "$WAPP" out/Payload/Moonlight.app/Watch/
+            (cd out && zip -qry "../Moonlight-Fold-${SHORT_SHA}-watch-unsigned.ipa" Payload)
+            echo "::notice title=Watch app::Moonlight-Fold-${SHORT_SHA}-watch-unsigned.ipa has the watch app (Sideloadly); the plain IPA has none (SideStore/AltStore)"
+            if [ -n "$SIDESTORE_TEAM_ID" ]; then
+              WPL=out/Payload/Moonlight.app/Watch/MoonlightWatch.app/Info.plist
+              /usr/libexec/PlistBuddy -c "Set :WKCompanionAppBundleIdentifier $BUNDLE_ID.$SIDESTORE_TEAM_ID" "$WPL"
+              /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID.$SIDESTORE_TEAM_ID.watchkitapp" "$WPL"
+              (cd out && zip -qry "../Moonlight-Fold-${SHORT_SHA}-watch-sidestore-unsigned.ipa" Payload)
+              echo "::notice title=SideStore watch IPA::Moonlight-Fold-${SHORT_SHA}-watch-sidestore-unsigned.ipa (watch companion $BUNDLE_ID.$SIDESTORE_TEAM_ID)"
+            fi
+          fi
           ls -lh *.ipa
           APP=build/Build/Products/Release-iphoneos/Moonlight.app
           info=$(printf "IPA %s | binary %s bytes | bundle %s | min iOS %s | SDK %s | Xcode %s" \
-            "$(ls *.ipa)" "$(stat -f %z "$APP/Moonlight")" \
+            "$(ls *.ipa | tr '\n' ' ')" "$(stat -f %z "$APP/Moonlight")" \
             "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" \
             "$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$APP/Info.plist")" \
             "$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$APP/Info.plist")" \
@@ -105,6 +179,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: Moonlight-Fold-unsigned-ipa
           path: "*.ipa"
           if-no-files-found: error
@@ -113,9 +188,31 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: build-log
-          path: build.log
+          path: |
+            build.log
+            watch-build.log
           if-no-files-found: ignore
+
+      # Free Actions storage: the account has a small storage quota, and when it
+      # is full, new jobs are cancelled. Artifacts already expire after 1 day;
+      # this also removes other runs' artifacts older than 6 hours and caches
+      # not used in a day. Copy any build you want to keep soon after it finishes.
+      - name: Prune old artifacts and caches
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          gh api "repos/$R/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (now - (.created_at | fromdateiso8601)) > 21600) | .id" |
+            while read -r id; do gh api -X DELETE "repos/$R/actions/artifacts/$id" && echo "deleted artifact $id"; done
+          gh api "repos/$R/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | select((now - (.last_accessed_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) > 86400) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$R/actions/caches/$id" && echo "deleted cache $id"; done
 
       # Rolling pre-release so the latest IPA has a direct download link
       - name: Publish pre-release
@@ -128,4 +225,4 @@ jobs:
           gh release create "$TAG" *.ipa \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Moonlight Fold (latest build)" \
-            --notes "Automatic unsigned build of the fold branch at ${GITHUB_SHA::7}. Sideload the .ipa with Sideloadly."
+            --notes "Automatic unsigned build of the fold branch at ${GITHUB_SHA::7}. Moonlight-Fold-*-unsigned.ipa: no watch app, any sideloader. Moonlight-Fold-*-watch-sidestore-unsigned.ipa: with the Apple Watch touchpad, for SideStore. Moonlight-Fold-*-watch-unsigned.ipa: with the watch app, for Sideloadly."

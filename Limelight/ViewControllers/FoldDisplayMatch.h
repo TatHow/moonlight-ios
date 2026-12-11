@@ -24,6 +24,12 @@ static NSString* const kFoldDisconnectNotification = @"FoldDisconnectRequested";
 // Posted by the on-screen gamepad's gear button
 static NSString* const kFoldOpenSettingsNotification = @"FoldOpenSettingsRequested";
 static NSString* const kFoldTouchModeChangedNotification = @"FoldTouchModeChanged";
+// Posted by the settings screen's clipboard button
+static NSString* const kFoldSendClipboardNotification = @"FoldSendClipboardRequested";
+
+// Trackpad-only mode streams at this bitrate (kbps): the video isn't shown,
+// but the host still has to send something for the session to stay up
+static const int kFoldTrackpadOnlyBitrate = 1000;
 
 // Desktop render scale, relative to 3840x2160
 static const int kFoldRenderScaleCount = 4;
@@ -117,6 +123,19 @@ static inline BOOL FoldMicEnabled(void) {
 
 static inline void FoldSetMicEnabled(BOOL enabled) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kFoldMicEnabledKey];
+}
+
+// Send the iPhone clipboard to the PC whenever it has changed (on connect and
+// on coming back to the app). Off: only the clipboard button sends it.
+static NSString* const kFoldClipboardAutoKey = @"FoldClipboardAuto";
+
+static inline BOOL FoldClipboardAuto(void) {
+    NSNumber* value = [[NSUserDefaults standardUserDefaults] objectForKey:kFoldClipboardAutoKey];
+    return value == nil ? YES : [value boolValue];
+}
+
+static inline void FoldSetClipboardAuto(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kFoldClipboardAutoKey];
 }
 
 // Touch mode of the running session: each connection starts on touchpad for

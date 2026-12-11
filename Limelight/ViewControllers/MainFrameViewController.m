@@ -9,6 +9,7 @@
 
 #import "MainFrameViewController.h"
 #import "FoldDisplayMatch.h"
+#import "FoldTheme.h"
 #import "CryptoManager.h"
 #import "HttpManager.h"
 #import "Connection.h"
@@ -56,9 +57,17 @@
     bool _background;
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
+#else
+    // Fold build: floating button that opens trackpad mode
+    UIButton* _foldTrackpadButton;
 #endif
 }
 static NSMutableSet* hostList;
+
+#if !TARGET_OS_TV
+// Height of the strip of PC cards shown while picking a PC
+static const CGFloat kFoldHostStripHeight = 200;
+#endif
 
 - (void)startPairing:(NSString *)PIN {
     // Needs to be synchronous to ensure the alert is shown before any potential
@@ -120,12 +129,22 @@ static NSMutableSet* hostList;
 - (void)disableUpButton {
 #if !TARGET_OS_TV
     [self->_upButton setTitle:nil];
+    [self->_upButton setImage:nil];
 #endif
 }
 
 - (void)enableUpButton {
 #if !TARGET_OS_TV
-    [self->_upButton setTitle:@"Select New Host"];
+    // Fold build: an icon back to the list of PCs
+    UIImage* image = FoldSymbol(@"desktopcomputer", 17, UIImageSymbolWeightMedium);
+    if (image != nil) {
+        [self->_upButton setTitle:nil];
+        [self->_upButton setImage:image];
+    }
+    else {
+        [self->_upButton setTitle:@"PCs"];
+    }
+    self->_upButton.accessibilityLabel = @"Switch PC";
 #endif
 }
 
@@ -134,10 +153,10 @@ static NSMutableSet* hostList;
         self.title = _selectedHost.name;
     }
     else if ([hostList count] == 0) {
-        self.title = @"Searching for PCs on your network...";
+        self.title = @"Looking for PCs…";
     }
     else {
-        self.title = @"Select Host";
+        self.title = @"Choose a PC";
     }
 }
 
@@ -305,6 +324,9 @@ static NSMutableSet* hostList;
     
     [self.collectionView reloadData];
     [self.view addSubview:hostScrollView];
+#if !TARGET_OS_TV
+    [self foldUpdateTrackpadButton];
+#endif
 }
 
 - (void) receivedAssetForApp:(TemporaryApp*)app {
@@ -729,6 +751,155 @@ static NSMutableSet* hostList;
 #endif
 }
 
+#if !TARGET_OS_TV
+// Trackpad-only mode: the phone only controls the PC (trackpad and keyboard).
+// The PC's own display is used as is, at a low bitrate since nothing is
+// shown here, and sound stays on the PC.
+- (void)foldMakeStreamTrackpadOnly {
+    _streamConfig.foldTrackpadOnly = YES;
+    _streamConfig.bitRate = kFoldTrackpadOnlyBitrate;
+    _streamConfig.playAudioOnPC = YES;
+    if (_streamConfig.foldVirtual) {
+        // Don't size a virtual display to this phone's screen
+        int maxDimension = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? 8192 : 4096;
+        CGSize size = FoldDesktopStreamSize();
+        if (size.width > 4096 && maxDimension <= 4096) {
+            size = kFoldRenderScaleSizes[1];
+        }
+        _streamConfig.foldVirtual = NO;
+        _streamConfig.width = (int)size.width;
+        _streamConfig.height = (int)size.height;
+    }
+}
+
+// The app trackpad mode connects to: whatever is running (a running Virtual
+// Display is closed by the host and the PC goes back to its own displays),
+// otherwise Desktop, otherwise the first app that uses the PC's own display.
+- (TemporaryApp*)foldTrackpadTargetForHost:(TemporaryHost*)host {
+    TemporaryApp* running = [self findRunningApp:host];
+    if (running != nil) {
+        return running;
+    }
+    NSArray<TemporaryApp*>* apps = [[host.appList allObjects] sortedArrayUsingSelector:@selector(compareName:)];
+    for (TemporaryApp* app in apps) {
+        if ([app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame) {
+            return app;
+        }
+    }
+    for (TemporaryApp* app in apps) {
+        if (FoldIsVirtualApp(app.name) ||
+            [app.name caseInsensitiveCompare:@"Remote Input"] == NSOrderedSame ||
+            [app.name caseInsensitiveCompare:@"Terminate"] == NSOrderedSame) {
+            continue;
+        }
+        return app;
+    }
+    return nil;
+}
+
+- (void)foldTrackpadButtonTapped {
+    TemporaryHost* host = _selectedHost;
+    TemporaryApp* target = host != nil ? [self foldTrackpadTargetForHost:host] : nil;
+    if (target == nil) {
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"No App for Trackpad Mode"
+                                                                       message:@"Add a Desktop app on the PC (Apollo's web UI), then try again."
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [[self activeViewController] presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    
+    [_appManager stopRetrieving];
+    if (currentPosition != FrontViewPositionLeft) {
+        // Close settings first so they are saved before the stream reads them
+        [[self revealViewController] revealToggleAnimated:NO];
+    }
+    
+    Log(LOG_I, @"Trackpad mode for: %@", target.name);
+    [self prepareToStreamApp:target];
+    [self foldMakeStreamTrackpadOnly];
+    [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+}
+
+- (UIButton*)foldTrackpadButton {
+    if (_foldTrackpadButton != nil) {
+        return _foldTrackpadButton;
+    }
+    // Liquid Glass capsule (iOS 26+), tinted with the accent; a filled accent
+    // capsule on older iOS
+    UIButtonConfiguration* config = nil;
+    SEL glassSel = NSSelectorFromString(@"prominentGlassButtonConfiguration");
+    if ([UIButtonConfiguration respondsToSelector:glassSel]) {
+        config = ((UIButtonConfiguration* (*)(id, SEL))[UIButtonConfiguration methodForSelector:glassSel])([UIButtonConfiguration class], glassSel);
+    }
+    if (config == nil) {
+        config = [UIButtonConfiguration filledButtonConfiguration];
+    }
+    config.baseBackgroundColor = FoldColorAccent();
+    config.baseForegroundColor = [UIColor whiteColor];
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    config.image = FoldSymbolFallback(@[@"rectangle.and.hand.point.up.left.filled", @"rectangle.and.hand.point.up.left", @"hand.point.up.left.fill", @"cursorarrow.rays"], 16, UIImageSymbolWeightSemibold);
+    config.imagePadding = 8;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(14, 22, 14, 24);
+    config.attributedTitle = [[NSAttributedString alloc] initWithString:@"Trackpad"
+                                                             attributes:@{NSFontAttributeName: FoldFont(16, UIFontWeightSemibold)}];
+    UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    button.accessibilityLabel = @"Trackpad mode";
+    button.accessibilityHint = @"Use this iPhone as a trackpad and keyboard for the PC, without video";
+    FoldApplyShadow(button.layer, 18, 0.35);
+    [button addTarget:self action:@selector(foldTrackpadButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    button.alpha = 0;
+    button.hidden = YES;
+    _foldTrackpadButton = button;
+    return button;
+}
+
+// Shown over the app grid of a PC that is ready to use
+- (void)foldUpdateTrackpadButton {
+    UIView* container = self.navigationController.view;
+    BOOL onScreen = container != nil && self.view.window != nil && self.navigationController.topViewController == self;
+    BOOL show = onScreen && _selectedHost != nil && _selectedHost.state == StateOnline &&
+                _selectedHost.pairState == PairStatePaired && _sortedAppList.count > 0;
+    UIButton* button = [self foldTrackpadButton];
+    if (show && button.superview != container) {
+        [container addSubview:button];
+    }
+    if (button.superview != nil) {
+        [button.superview bringSubviewToFront:button];
+        [self foldLayoutTrackpadButton];
+    }
+    if (show == !button.hidden && button.alpha == (show ? 1 : 0)) {
+        return;
+    }
+    if (show) {
+        button.hidden = NO;
+    }
+    [UIView animateWithDuration:0.2 animations:^{
+        button.alpha = show ? 1 : 0;
+    } completion:^(BOOL finished) {
+        if (finished && !show) {
+            button.hidden = YES;
+        }
+    }];
+}
+
+- (void)foldLayoutTrackpadButton {
+    UIButton* button = _foldTrackpadButton;
+    UIView* container = button.superview;
+    if (container == nil) {
+        return;
+    }
+    UIEdgeInsets safe = container.safeAreaInsets;
+    CGSize size = [button sizeThatFits:CGSizeMake(320, 60)];
+    size.width = MAX(ceil(size.width), 150);
+    size.height = MAX(ceil(size.height), 50);
+    CGFloat midX = safe.left + (container.bounds.size.width - safe.left - safe.right) / 2;
+    button.bounds = CGRectMake(0, 0, size.width, size.height);
+    button.center = CGPointMake(midX, container.bounds.size.height - MAX(safe.bottom, 12) - 16 - size.height / 2);
+    button.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:button.bounds cornerRadius:size.height / 2].CGPath;
+}
+#endif
+
 - (void)appLongClicked:(TemporaryApp *)app view:(UIView *)view {
     Log(LOG_D, @"Long clicked app: %@", app.name);
     
@@ -934,11 +1105,22 @@ static NSMutableSet* hostList;
 }
 
 - (void)adjustScrollViewForSafeArea:(UIScrollView*)view {
+#if !TARGET_OS_TV
+    // Fold build: the grid's section insets follow the safe area (see
+    // foldApplyTheme), and its bottom leaves room for the Trackpad button
+    if (view == self.collectionView) {
+        view.contentInset = UIEdgeInsetsMake(0, 0, 84, 0);
+    }
+    else {
+        view.contentInset = UIEdgeInsetsMake(0, self.view.safeAreaInsets.left, 0, self.view.safeAreaInsets.right);
+    }
+#else
     if (@available(iOS 11.0, *)) {
         if (self.view.safeAreaInsets.left >= 20 || self.view.safeAreaInsets.right >= 20) {
             view.contentInset = UIEdgeInsetsMake(0, 20, 0, 20);
         }
     }
+#endif
 }
 
 // Adjust the subviews for the safe area on the iPhone X.
@@ -950,6 +1132,46 @@ static NSMutableSet* hostList;
 }
 
 #if !TARGET_OS_TV
+// Fold build: light, minimal look for the PC and app pages
+- (void)foldApplyTheme {
+    UICollectionView* grid = self.collectionView;
+    grid.backgroundColor = FoldColorBackground();
+    grid.alwaysBounceVertical = YES;
+    // Room under the last row for the floating Trackpad button
+    grid.contentInset = UIEdgeInsetsMake(0, 0, 84, 0);
+    hostScrollView.backgroundColor = [UIColor clearColor];
+    if ([grid.collectionViewLayout isKindOfClass:[UICollectionViewFlowLayout class]]) {
+        UICollectionViewFlowLayout* layout = (UICollectionViewFlowLayout*)grid.collectionViewLayout;
+        layout.sectionInset = UIEdgeInsetsMake(16, 20, 24, 20);
+        layout.minimumLineSpacing = 22;
+        layout.minimumInteritemSpacing = 16;
+        layout.sectionInsetReference = UICollectionViewFlowLayoutSectionInsetFromSafeArea;
+    }
+    
+    UIImage* gear = FoldSymbol(@"gearshape", 18, UIImageSymbolWeightMedium);
+    if (gear != nil) {
+        [_settingsButton setTitle:nil];
+        [_settingsButton setImage:gear];
+    }
+    _settingsButton.accessibilityLabel = @"Settings";
+}
+
+// App tiles: as many columns as fit at up to 150pt wide, at least two
+- (CGFloat)foldAppItemWidth {
+    UICollectionView* grid = self.collectionView;
+    UIEdgeInsets safe = grid.safeAreaInsets;
+    CGFloat spacing = 16;
+    CGFloat available = grid.bounds.size.width - safe.left - safe.right - 40;
+    NSInteger columns = MAX(2, (NSInteger)ceil((available + spacing) / (150 + spacing)));
+    return MAX(floor((available - spacing * (columns - 1)) / columns), 72);
+}
+
+- (CGSize)collectionView:(UICollectionView *)collectionView layout:(UICollectionViewLayout *)collectionViewLayout sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
+    CGFloat width = [self foldAppItemWidth];
+    // Art at 3:4, then the name
+    return CGSizeMake(width, floor(width * 4 / 3) + 30);
+}
+
 // Fold fork: paint the top bar's color up to the top edge of the screen, so the
 // strip above it (where the status bar would be) isn't left black.
 - (void)foldStyleNavigationBar {
@@ -958,13 +1180,16 @@ static NSMutableSet* hostList;
         return;
     }
     if (@available(iOS 13.0, *)) {
-        UIColor* color = bar.barTintColor ?: bar.backgroundColor ?: [UIColor colorWithWhite:0.667 alpha:1];
+        // Fold build: dark and flat, the same color as the page under it
+        bar.barStyle = UIBarStyleBlack;
+        bar.tintColor = FoldColorText();
         UINavigationBarAppearance* appearance = [[UINavigationBarAppearance alloc] init];
         [appearance configureWithOpaqueBackground];
-        appearance.backgroundColor = color;
+        appearance.backgroundColor = FoldColorBackground();
         appearance.shadowColor = nil;
         appearance.shadowImage = [[UIImage alloc] init];
-        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
+        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: FoldColorText(),
+                                           NSFontAttributeName: FoldFont(17, UIFontWeightSemibold)};
         bar.standardAppearance = appearance;
         bar.scrollEdgeAppearance = appearance;
         bar.compactAppearance = appearance;
@@ -1017,6 +1242,9 @@ static NSMutableSet* hostList;
     [super viewDidLayoutSubviews];
     [self foldAvoidOcclusions];
     [self foldFitRevealWidth];
+    // The strip of PC cards runs across the top of the page
+    hostScrollView.frame = CGRectMake(0, 4, self.collectionView.bounds.size.width, kFoldHostStripHeight);
+    [self foldLayoutTrackpadButton];
 
     // After a rotation or fold the app grid kept its old scroll offset, so it
     // could start a row down. Snap it back to the top when the size changes.
@@ -1107,7 +1335,13 @@ static NSMutableSet* hostList;
     _boxArtCache = [[NSCache alloc] init];
         
     hostScrollView = [[ComputerScrollView alloc] init];
+#if TARGET_OS_TV
     hostScrollView.frame = CGRectMake(0, self.navigationController.navigationBar.frame.origin.y + self.navigationController.navigationBar.frame.size.height, self.view.frame.size.width, self.view.frame.size.height / 2);
+#else
+    hostScrollView.frame = CGRectMake(0, 4, self.view.frame.size.width, kFoldHostStripHeight);
+    hostScrollView.clipsToBounds = NO;
+    [self foldApplyTheme];
+#endif
     [hostScrollView setShowsHorizontalScrollIndicator:NO];
     hostScrollView.delaysContentTouches = NO;
     
@@ -1237,6 +1471,7 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
     [self foldStyleNavigationBar];
     [self foldAvoidOcclusions];
+    [self foldUpdateTrackpadButton];
 #endif
     
     // Check for a pending shortcut action when appearing
@@ -1270,6 +1505,19 @@ static NSMutableSet* hostList;
     // for that which would normally fire beginForegroundRefresh.
     [self beginForegroundRefresh];
 }
+
+#if !TARGET_OS_TV
+- (void)viewWillDisappear:(BOOL)animated
+{
+    [super viewWillDisappear:animated];
+    // The button lives on the navigation controller's view: take it away
+    // before the stream is pushed over this page
+    [_foldTrackpadButton.layer removeAllAnimations];
+    _foldTrackpadButton.alpha = 0;
+    _foldTrackpadButton.hidden = YES;
+    [_foldTrackpadButton removeFromSuperview];
+}
+#endif
 
 - (void)viewDidDisappear:(BOOL)animated
 {
@@ -1395,7 +1643,11 @@ static NSMutableSet* hostList;
 #if TARGET_OS_TV
     padding = 100;
 #else
-    padding = addComp.frame.size.width / 2;
+    // Fold build: cards in a row, 12pt apart, starting at the page margin
+    padding = 12;
+    if (prevEdge == -1) {
+        return 20 + comp.frame.size.width / 2;
+    }
 #endif
     
     if (prevEdge == -1) {
@@ -1473,6 +1725,9 @@ static NSMutableSet* hostList;
     
     [hostScrollView removeFromSuperview];
     [self.collectionView reloadData];
+#if !TARGET_OS_TV
+    [self foldUpdateTrackpadButton];
+#endif
 }
 
 - (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
@@ -1481,6 +1736,44 @@ static NSMutableSet* hostList;
     TemporaryApp* app = _sortedAppList[indexPath.row];
     UIAppView* appView = [[UIAppView alloc] initWithApp:app cache:_boxArtCache andCallback:self];
     
+#if !TARGET_OS_TV
+    // Fold build: the art as a rounded card with a soft shadow, the name under it
+    UIView* content = cell.contentView;
+    for (UIView* view in [content.subviews copy]) {
+        [view removeFromSuperview];
+    }
+    cell.clipsToBounds = NO;
+    content.clipsToBounds = NO;
+    cell.layer.borderWidth = 0;
+    cell.layer.shadowOpacity = 0;
+    cell.exclusiveTouch = YES;
+    
+    CGFloat width = cell.bounds.size.width;
+    CGFloat artHeight = floor(width * 4 / 3);
+    UIView* card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, artHeight)];
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = app.hidden ? 0 : 0.35;
+    card.layer.shadowRadius = 10;
+    card.layer.shadowOffset = CGSizeMake(0, 4);
+    card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:card.bounds cornerRadius:14].CGPath;
+    [content addSubview:card];
+    if (appView.bounds.size.width > 10.0) {
+        CGFloat scale = width / appView.bounds.size.width;
+        appView.transform = CGAffineTransformMakeScale(scale, scale);
+        appView.center = CGPointMake(width / 2, artHeight / 2);
+    }
+    [card addSubview:appView];
+    
+    UILabel* name = [[UILabel alloc] initWithFrame:CGRectMake(2, artHeight + 8, width - 4, 18)];
+    name.text = app.name;
+    name.font = FoldFont(13, UIFontWeightSemibold);
+    name.textColor = FoldColorText();
+    name.textAlignment = NSTextAlignmentCenter;
+    name.lineBreakMode = NSLineBreakByTruncatingTail;
+    name.alpha = app.hidden ? 0.4 : 1;
+    [content addSubview:name];
+    return cell;
+#else
     if (appView.bounds.size.width > 10.0) {
         CGFloat scale = cell.bounds.size.width / appView.bounds.size.width;
         [appView setCenter:CGPointMake(appView.bounds.size.width / 2 * scale, appView.bounds.size.height / 2 * scale)];
@@ -1498,13 +1791,8 @@ static NSMutableSet* hostList;
     cell.layer.shadowOffset = CGSizeMake(1.0f, 5.0f);
     cell.layer.shadowPath = shadowPath.CGPath;
     
-#if !TARGET_OS_TV
-    cell.layer.borderWidth = 1;
-    cell.layer.borderColor = [[UIColor colorWithRed:0 green:0 blue:0 alpha:0.3f] CGColor];
-    cell.exclusiveTouch = YES;
-#endif
-
     return cell;
+#endif
 }
 
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView *)collectionView {

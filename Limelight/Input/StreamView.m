@@ -30,7 +30,16 @@
 // and hold) when the host supports it, mouse emulation otherwise.
 @interface FoldNativeTouchHandler : UIResponder
 - (id)initWithView:(StreamView*)view;
+// Tells Windows to drop every touch in progress (no tap, no selection).
+// Returns NO when touches are being emulated with the mouse instead.
+- (BOOL)cancelAllOnHost;
 @end
+
+// Two-finger double-tap opens or closes the keyboard (touchscreen mode: these
+// limits; touchpad mode: the first tap's right click is still waiting)
+static const NSTimeInterval kFoldTwoFingerTapMaxDuration = 0.35;
+static const NSTimeInterval kFoldDoubleTapInterval = 0.45;
+static const CGFloat kFoldTapSlop = 24;
 #endif
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -59,6 +68,16 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     __weak ControllerSupport* foldControllerSupport;
     OnScreenControlsLevel foldOscLevel;
     id foldVirtualPad;  // FoldGamepadView
+    CGPoint foldTapStart;
+    NSTimeInterval foldTapStartTime;
+    // The current gesture, from the first finger down to the last finger up
+    NSUInteger foldGestureMaxTouches;
+    NSTimeInterval foldGestureStartTime;
+    BOOL foldGestureMoved;
+    NSMutableDictionary<NSValue*, NSValue*>* foldGestureStarts;
+    NSTimeInterval foldLastTwoFingerTapEnd;
+    // Keyboard gesture recognized: the rest of it isn't sent to the PC
+    BOOL foldGestureSwallowed;
     
     id<UserInteractionDelegate> interactionDelegate;
     NSTimer* interactionTimer;
@@ -343,6 +362,16 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 #endif
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    if ([[event allTouches] count] == 1) {
+        UITouch* touch = [touches anyObject];
+        foldTapStart = [touch locationInView:self];
+        foldTapStartTime = touch.timestamp;
+    }
+    else {
+        foldTapStartTime = 0;
+    }
+#endif
     if ([self handleMouseButtonEvent:BUTTON_ACTION_PRESS
                           forTouches:touches
                            withEvent:event]) {
@@ -367,22 +396,37 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
+#if !TARGET_OS_TV
+    [self foldTrackGestureBegan:touches withEvent:event];
+    if (foldGestureSwallowed) {
+        return;
+    }
+#endif
     if (![onScreenControls handleTouchDownEvent:touches]) {
         // We still inform the touch handler even if we're going trigger the
         // keyboard activation gesture. This is important to ensure the touch
-        // handler has a consistent view of touch events to correctly suppress
-        // activation of one or two finger gestures when a three finger gesture
-        // is triggered.
+        // handler has a consistent view of touch events. The keyboard gesture
+        // then takes the touches back from it (see foldKeyboardGestureRecognized).
         [touchHandler touchesBegan:touches withEvent:event];
         
+#if !TARGET_OS_TV
+        // Fold build: two-finger double tap, in touchpad and touchscreen mode.
+        // The three-finger tap no longer opens the keyboard on iOS.
+        if ([self foldKeyboardGestureRecognized:event]) {
+            [self toggleKeyboard];
+        }
+#else
         if ([[event allTouches] count] == 3) {
             [self toggleKeyboard];
         }
+#endif
     }
 }
 
 - (void) toggleKeyboard {
-    if (isInputingText) {
+    // The keyboard can also be closed from outside (settings opened over the
+    // stream), so check whether it is really up rather than trusting the flag
+    if (isInputingText && keyInputField.isFirstResponder) {
         Log(LOG_D, @"Closing the keyboard");
         [keyInputField resignFirstResponder];
         isInputingText = false;
@@ -564,6 +608,12 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     hasUserInteracted = YES;
     
+#if !TARGET_OS_TV
+    [self foldTrackGestureMoved:touches];
+    if (foldGestureSwallowed) {
+        return;
+    }
+#endif
     if (![onScreenControls handleTouchMovedEvent:touches]) {
         [touchHandler touchesMoved:touches withEvent:event];
     }
@@ -608,6 +658,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    [self foldNoteTapForFocus:touches withEvent:event];
+#endif
     if ([self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                           forTouches:touches
                            withEvent:event]) {
@@ -631,13 +684,28 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
+#if !TARGET_OS_TV
+    BOOL swallowed = foldGestureSwallowed;
+    [self foldTrackGestureEnded:touches withEvent:event];
+    if (swallowed) {
+        return;
+    }
+#endif
     if (![onScreenControls handleTouchUpEvent:touches]) {
         [touchHandler touchesEnded:touches withEvent:event];
     }
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    BOOL swallowed = foldGestureSwallowed;
+    [self foldTrackGestureEnded:touches withEvent:event];
+    if (!swallowed) {
+        [touchHandler touchesCancelled:touches withEvent:event];
+    }
+#else
     [touchHandler touchesCancelled:touches withEvent:event];
+#endif
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches
                        withEvent:event];
@@ -670,6 +738,142 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         [pad releaseAll];
         [pad removeFromSuperview];
         foldVirtualPad = nil;
+    }
+}
+
+#pragma mark - Keyboard gestures
+
+- (BOOL)foldIsTouchscreenMode {
+    return [touchHandler isKindOfClass:[FoldNativeTouchHandler class]];
+}
+
+- (void)foldTrackGestureBegan:(NSSet*)touches withEvent:(UIEvent*)event {
+    if (foldGestureStarts == nil) {
+        foldGestureStarts = [NSMutableDictionary dictionary];
+    }
+    if ([[event allTouches] count] == [touches count]) {
+        // First finger(s) of a new gesture
+        foldGestureMaxTouches = 0;
+        foldGestureStartTime = ((UITouch*)[touches anyObject]).timestamp;
+        foldGestureMoved = NO;
+        foldGestureSwallowed = NO;
+        [foldGestureStarts removeAllObjects];
+    }
+    for (UITouch* touch in touches) {
+        foldGestureStarts[[NSValue valueWithNonretainedObject:touch]] = [NSValue valueWithCGPoint:[touch locationInView:self]];
+    }
+    foldGestureMaxTouches = MAX(foldGestureMaxTouches, [[event allTouches] count]);
+}
+
+- (void)foldTrackGestureMoved:(NSSet*)touches {
+    for (UITouch* touch in touches) {
+        NSValue* start = foldGestureStarts[[NSValue valueWithNonretainedObject:touch]];
+        if (start != nil) {
+            CGPoint a = [start CGPointValue];
+            CGPoint b = [touch locationInView:self];
+            if (hypot(b.x - a.x, b.y - a.y) > kFoldTapSlop) {
+                foldGestureMoved = YES;
+            }
+        }
+    }
+}
+
+- (void)foldTrackGestureEnded:(NSSet*)touches withEvent:(UIEvent*)event {
+    [self foldTrackGestureMoved:touches];
+    for (UITouch* touch in touches) {
+        [foldGestureStarts removeObjectForKey:[NSValue valueWithNonretainedObject:touch]];
+    }
+    NSUInteger remaining = 0;
+    for (UITouch* touch in [event allTouches]) {
+        if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) {
+            remaining++;
+        }
+    }
+    if (remaining > 0) {
+        return;
+    }
+    // Whole gesture over
+    NSTimeInterval now = ((UITouch*)[touches anyObject]).timestamp;
+    if (!foldGestureSwallowed && foldGestureMaxTouches == 2 && !foldGestureMoved &&
+        now - foldGestureStartTime <= kFoldTwoFingerTapMaxDuration) {
+        foldLastTwoFingerTapEnd = now;
+    }
+    else {
+        foldLastTwoFingerTapEnd = 0;
+    }
+    foldGestureSwallowed = NO;
+    [foldGestureStarts removeAllObjects];
+}
+
+// Two-finger double tap, in either touch mode: open or close the keyboard.
+// The second tap's fingers are taken back from the PC. In touchscreen mode
+// Windows drops them, so they don't tap or select anything there. On the
+// touchpad, the first tap's right click was held back for this and is dropped,
+// so no context menu opens under the keyboard.
+- (BOOL)foldKeyboardGestureRecognized:(UIEvent*)event {
+    if ([[event allTouches] count] != 2) {
+        return NO;
+    }
+    if ([touchHandler isKindOfClass:[RelativeTouchHandler class]]) {
+        RelativeTouchHandler* touchpad = (RelativeTouchHandler*)touchHandler;
+        if (![touchpad foldHasPendingRightClick]) {
+            return NO;
+        }
+        [touchpad foldCancelPendingRightClick];
+        [touchpad touchesCancelled:[event allTouches] withEvent:event];
+        foldGestureSwallowed = YES;
+    }
+    else {
+        if (![self foldIsTouchscreenMode] || foldLastTwoFingerTapEnd <= 0 ||
+            foldGestureStartTime - foldLastTwoFingerTapEnd > kFoldDoubleTapInterval) {
+            return NO;
+        }
+        if ([(FoldNativeTouchHandler*)touchHandler cancelAllOnHost]) {
+            foldGestureSwallowed = YES;
+        }
+    }
+    foldLastTwoFingerTapEnd = 0;
+    return YES;
+}
+
+// A short single-finger tap (touchscreen mode), pencil tap or mouse click
+// marks where the user is about to type, e.g. a text box on the PC
+- (void) foldNoteTapForFocus:(NSSet*)touches withEvent:(UIEvent*)event {
+    if (foldTapStartTime == 0 || [[event allTouches] count] != 1 || [touches count] != 1) {
+        return;
+    }
+    UITouch* touch = [touches anyObject];
+    BOOL pointsOnScreen = touch.type == UITouchTypePencil ||
+                          [touchHandler isKindOfClass:[FoldNativeTouchHandler class]];
+    if (@available(iOS 13.4, *)) {
+        if (touch.type == UITouchTypeIndirectPointer) {
+            pointsOnScreen = YES;
+        }
+    }
+    if (!pointsOnScreen) {
+        return;
+    }
+    CGPoint end = [touch locationInView:self];
+    if (touch.timestamp - foldTapStartTime > 0.6 ||
+        hypot(end.x - foldTapStart.x, end.y - foldTapStart.y) > 24) {
+        return;
+    }
+    // Ignore taps on the on-screen gamepad
+    UIView* pad = (UIView*)foldVirtualPad;
+    if (pad != nil) {
+        UIView* hit = [pad hitTest:[self convertPoint:end toView:pad] withEvent:nil];
+        if (hit != nil && hit != pad) {
+            return;
+        }
+    }
+    CGSize size = self.bounds.size;
+    if (size.width <= 0 || size.height <= 0) {
+        return;
+    }
+    _foldFocusPoint = CGPointMake(MIN(MAX(end.x / size.width, 0), 1), MIN(MAX(end.y / size.height, 0), 1));
+    _foldHasFocusPoint = YES;
+    if (self.foldFocusChanged != nil) {
+        self.foldFocusChanged();
     }
 }
 
@@ -1093,6 +1297,14 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     else {
         [self send:LI_TOUCH_EVENT_UP touches:touches];
     }
+}
+
+- (BOOL)cancelAllOnHost {
+    if (usingFallback) {
+        return NO;
+    }
+    LiSendTouchEvent(LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0, LI_ROT_UNKNOWN);
+    return YES;
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {

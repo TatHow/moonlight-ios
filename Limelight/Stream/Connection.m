@@ -52,6 +52,8 @@ static int audioFrameSize;
 
 static VideoDecoderRenderer* renderer;
 static NSData* micKey;
+// Trackpad-only mode: frames are received (and counted) but not decoded
+static BOOL skipVideoDecode;
 
 int DrDecoderSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags)
 {
@@ -186,6 +188,11 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
     
     currentVideoStats.receivedFrames++;
     currentVideoStats.totalFrames++;
+
+    if (skipVideoDecode) {
+        free(data);
+        return DR_OK;
+    }
 
     PLENTRY entry = decodeUnit->bufferList;
     while (entry != NULL) {
@@ -464,6 +471,7 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     _serverInfo.serverCodecModeSupport = config.serverCodecModeSupport;
 
     renderer = myRenderer;
+    skipVideoDecode = config.foldTrackpadOnly;
     _callbacks = callbacks;
 
     LiInitializeStreamConfiguration(&_streamConfig);

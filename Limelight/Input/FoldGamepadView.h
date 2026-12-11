@@ -7,6 +7,9 @@
 //    top-center  View  (gear)  Menu
 //    bottom-left  d-pad          bottom-right  A/B/X/Y diamond
 //    sticks float: a touch anywhere else on the left/right half spawns one
+//    hidden touchpad: a strip across the top middle moves the PC mouse, like a
+//    DualShock touchpad. Only a touch that starts there turns it on, and never
+//    while a stick is held; it outlines itself only while a finger is on it.
 //  It sends controller 0 straight to the host and takes every touch while on.
 //  Header-only: include it from exactly one .m file (StreamView.m).
 //
@@ -54,7 +57,23 @@ typedef NS_ENUM(int, FoldPadKind) {
     short _lastLx, _lastLy, _lastRx, _lastRy;
     BOOL _sentOnce;
     UIImpactFeedbackGenerator* _haptic;
+
+    // Hidden touchpad
+    CGRect _padRect;
+    UIView* _padIndicator;
+    NSMutableArray<UITouch*>* _padTouches;
+    NSMutableDictionary<NSValue*, NSValue*>* _padLast;   // last point of each finger
+    NSMutableDictionary<NSValue*, NSValue*>* _padStart;  // first point of each finger
+    NSTimeInterval _padStartTime;
+    NSUInteger _padPeakTouches;
+    BOOL _padMoved;
+    double _padAccumX, _padAccumY, _padAccumScroll;
 }
+
+// Touchpad tuning
+static const CGFloat kFoldPadMouseGain = 2.0;      // host pixels per point, at 1280 wide
+static const CGFloat kFoldPadTapSlop = 10;         // points a tap may wander
+static const NSTimeInterval kFoldPadTapTime = 0.3; // longest touch that still clicks
 
 static UIColor* FoldPadFill(BOOL pressed) {
     return [UIColor colorWithWhite:pressed ? 0.85 : 0.2 alpha:pressed ? 0.55 : 0.35];
@@ -89,6 +108,18 @@ static UIColor* FoldPadFill(BOOL pressed) {
         _lstick = [self addStick:0];
         _rstick = [self addStick:1];
         _dpad = [self addDpad];
+
+        _padTouches = [NSMutableArray array];
+        _padLast = [NSMutableDictionary dictionary];
+        _padStart = [NSMutableDictionary dictionary];
+        _padIndicator = [[UIView alloc] init];
+        _padIndicator.userInteractionEnabled = NO;
+        _padIndicator.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+        _padIndicator.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+        _padIndicator.layer.borderWidth = 1;
+        _padIndicator.alpha = 0;
+        // Behind the buttons that share the strip
+        [self insertSubview:_padIndicator atIndex:0];
     }
     return self;
 }
@@ -226,6 +257,19 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
     FoldPadPlace(_a, CGRectMake(abC.x - bd / 2, abC.y + ab / 2 - bd, bd, bd), bd / 2, 20 * s, slop);
     FoldPadPlace(_x, CGRectMake(abC.x - ab / 2, abC.y - bd / 2, bd, bd), bd / 2, 20 * s, slop);
     FoldPadPlace(_b, CGRectMake(abC.x + ab / 2 - bd, abC.y - bd / 2, bd, bd), bd / 2, 20 * s, slop);
+
+    // Hidden touchpad: the top middle, between the shoulder clusters, from the
+    // screen edge down to the bottom of LB / RB. View, gear and Menu sit inside
+    // it and still win their own touches.
+    CGFloat padLeft = CGRectGetMaxX(_l3.hitRect) + gap;
+    CGFloat padRight = CGRectGetMinX(_r3.hitRect) - gap;
+    CGFloat padBottom = CGRectGetMaxY(_l.view.frame) + gap;
+    _padRect = padRight - padLeft > 40 * s
+        ? CGRectMake(padLeft, CGRectGetMinY(self.bounds), padRight - padLeft, padBottom - CGRectGetMinY(self.bounds))
+        : CGRectZero;
+    CGRect shown = CGRectIntersection(_padRect, CGRectInset(r, 0, -6 * s));
+    _padIndicator.frame = CGRectIsNull(shown) ? CGRectZero : shown;
+    _padIndicator.layer.cornerRadius = 14 * s;
 }
 
 - (void)placeStick:(FoldPadControl*)c center:(CGPoint)center diameter:(CGFloat)d {
@@ -239,7 +283,7 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
 
 #pragma mark - Touches
 
-- (FoldPadControl*)controlAt:(CGPoint)p {
+- (FoldPadControl*)buttonAt:(CGPoint)p {
     // Exact hits first, then the enlarged touch areas
     for (FoldPadControl* c in _controls) {
         if (c.kind != FoldPadDpad && c.kind != FoldPadStick && CGRectContainsPoint(c.view.frame, p)) {
@@ -250,6 +294,14 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
         if (c.kind != FoldPadStick && CGRectContainsPoint(c.hitRect, p)) {
             return c;
         }
+    }
+    return nil;
+}
+
+- (FoldPadControl*)controlAt:(CGPoint)p {
+    FoldPadControl* button = [self buttonAt:p];
+    if (button != nil) {
+        return button;
     }
     // Anywhere else: the floating stick for that half, if it isn't held already
     FoldPadControl* stick = p.x < CGRectGetMidX(self.bounds) ? _lstick : _rstick;
@@ -265,6 +317,10 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
     BOOL pressedSomething = NO;
     for (UITouch* touch in touches) {
         CGPoint p = [touch locationInView:self];
+        if ([self padShouldTake:touch at:p]) {
+            [self padBegan:touch at:p];
+            continue;
+        }
         FoldPadControl* c = [self controlAt:p];
         if (c == nil) {
             continue;
@@ -291,6 +347,7 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
 }
 
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self padMoved:touches];
     for (UITouch* touch in touches) {
         FoldPadControl* c = _touches[[NSValue valueWithNonretainedObject:touch]];
         if (c != nil && (c.kind == FoldPadStick || c.kind == FoldPadDpad)) {
@@ -301,6 +358,7 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
 }
 
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self padEnded:touches cancelled:NO];
     for (UITouch* touch in touches) {
         NSValue* key = [NSValue valueWithNonretainedObject:touch];
         FoldPadControl* c = _touches[key];
@@ -315,7 +373,125 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
 }
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self padEnded:touches cancelled:YES];
     [self touchesEnded:touches withEvent:event];
+}
+
+#pragma mark - Hidden touchpad
+
+// Only a finger that lands in the strip, on no button, with neither stick
+// held. A finger already on a stick never comes here: touches keep the
+// control they started on, so sliding into the strip changes nothing.
+- (BOOL)padShouldTake:(UITouch*)touch at:(CGPoint)p {
+    if (CGRectIsEmpty(_padRect) || !CGRectContainsPoint(_padRect, p) || [self buttonAt:p] != nil) {
+        return NO;
+    }
+    if (_padTouches.count > 0) {
+        // A second finger on the pad: two-finger scroll and right click
+        return _padTouches.count < 2;
+    }
+    return !_lstick.pressed && !_rstick.pressed;
+}
+
+- (void)padBegan:(UITouch*)touch at:(CGPoint)p {
+    NSValue* key = [NSValue valueWithNonretainedObject:touch];
+    if (_padTouches.count == 0) {
+        _padStartTime = touch.timestamp;
+        _padPeakTouches = 0;
+        _padMoved = NO;
+        _padAccumX = _padAccumY = _padAccumScroll = 0;
+        [_padStart removeAllObjects];
+        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self->_padIndicator.alpha = 1;
+        } completion:nil];
+    }
+    [_padTouches addObject:touch];
+    _padLast[key] = [NSValue valueWithCGPoint:p];
+    _padStart[key] = [NSValue valueWithCGPoint:p];
+    _padPeakTouches = MAX(_padPeakTouches, _padTouches.count);
+}
+
+- (void)padMoved:(NSSet<UITouch*>*)touches {
+    if (_padTouches.count == 0) {
+        return;
+    }
+    CGFloat dxSum = 0, dySum = 0;
+    NSUInteger moved = 0;
+    for (UITouch* touch in touches) {
+        if (![_padTouches containsObject:touch]) {
+            continue;
+        }
+        NSValue* key = [NSValue valueWithNonretainedObject:touch];
+        CGPoint p = [touch locationInView:self];
+        CGPoint last = [_padLast[key] CGPointValue];
+        CGPoint start = [_padStart[key] CGPointValue];
+        _padLast[key] = [NSValue valueWithCGPoint:p];
+        if (hypot(p.x - start.x, p.y - start.y) > kFoldPadTapSlop) {
+            _padMoved = YES;
+        }
+        dxSum += p.x - last.x;
+        dySum += p.y - last.y;
+        moved++;
+    }
+    if (moved == 0 || !_padMoved) {
+        return;
+    }
+    if (_padTouches.count >= 2) {
+        // Two fingers: scroll, like the trackpad mode
+        _padAccumScroll += (dySum / moved) * 10;
+        short amount = (short)_padAccumScroll;
+        if (amount != 0) {
+            _padAccumScroll -= amount;
+            LiSendHighResScrollEvent(amount);
+        }
+        return;
+    }
+    // Once on, the finger keeps moving the mouse even past the strip's edge
+    CGFloat gain = kFoldPadMouseGain * 1280.0 / MAX(self.bounds.size.width, 1);
+    _padAccumX += dxSum * gain;
+    _padAccumY += dySum * gain;
+    short mx = (short)_padAccumX, my = (short)_padAccumY;
+    if (mx != 0 || my != 0) {
+        _padAccumX -= mx;
+        _padAccumY -= my;
+        LiSendMouseMoveEvent(mx, my);
+    }
+}
+
+- (void)padEnded:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled {
+    if (_padTouches.count == 0) {
+        return;
+    }
+    NSTimeInterval now = 0;
+    BOOL any = NO;
+    for (UITouch* touch in touches) {
+        if ([_padTouches containsObject:touch]) {
+            [_padTouches removeObject:touch];
+            [_padLast removeObjectForKey:[NSValue valueWithNonretainedObject:touch]];
+            now = touch.timestamp;
+            any = YES;
+        }
+    }
+    if (!any || _padTouches.count > 0) {
+        return;
+    }
+    if (!cancelled && !_padMoved && now - _padStartTime <= kFoldPadTapTime) {
+        // Tap: left click; two-finger tap: right click
+        int button = _padPeakTouches >= 2 ? BUTTON_RIGHT : BUTTON_LEFT;
+        [_haptic impactOccurred];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
+            usleep(100 * 1000);
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        });
+    }
+    [self padHideIndicator];
+}
+
+- (void)padHideIndicator {
+    [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self->_padIndicator.alpha = 0;
+    } completion:nil];
 }
 
 - (void)touch:(UITouch*)touch movedOn:(FoldPadControl*)c {
@@ -363,6 +539,10 @@ static void FoldPadPlace(FoldPadControl* c, CGRect frame, CGFloat radius, CGFloa
 
 - (void)releaseAll {
     [_touches removeAllObjects];
+    [_padTouches removeAllObjects];
+    [_padLast removeAllObjects];
+    [_padStart removeAllObjects];
+    _padIndicator.alpha = 0;
     for (FoldPadControl* c in _controls) {
         c.pressed = NO;
         c.stickValue = CGPointZero;

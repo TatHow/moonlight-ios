@@ -33,7 +33,7 @@
 // Called after the view is resized or the stream is restarted at a new size
 - (void) streamGeometryChanged:(StreamConfiguration*)streamConfig;
 
-// Show or hide the software keyboard (same as the three-finger tap)
+// Show or hide the software keyboard (same as the two-finger double tap)
 - (void) toggleKeyboard;
 
 #if !TARGET_OS_TV
@@ -44,6 +44,16 @@
 
 // Fold build: apply a new on-screen controls setting while streaming
 - (void) foldSetOnScreenControls:(OnScreenControlsLevel)level;
+
+// Fold build: the spot the user last tapped or clicked on the PC screen, as a
+// fraction of the view (0...1 on each axis). Used to keep the text being
+// typed visible above the on-screen keyboard. Only known for touchscreen
+// taps, pencil taps and real mouse clicks (not the trackpad, which moves a
+// cursor whose position the client doesn't know).
+@property (nonatomic, readonly) BOOL foldHasFocusPoint;
+@property (nonatomic, readonly) CGPoint foldFocusPoint;
+// Called on the main thread whenever foldFocusPoint changes
+@property (nonatomic, copy) void (^foldFocusChanged)(void);
 #endif
 
 @end

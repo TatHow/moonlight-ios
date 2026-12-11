@@ -7,6 +7,7 @@
 //
 
 #import "FoldKeyboard.h"
+#import "../ViewControllers/FoldTheme.h"
 #include <Limelight.h>
 #include <unistd.h>
 
@@ -185,7 +186,8 @@ static void FoldPostStateChanged(void) {
         _buttons = [NSMutableArray array];
         _rowStarts = [NSMutableArray array];
         _haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-        self.backgroundColor = style == FoldKeyboardStyleBar ? [UIColor colorWithWhite:0.1 alpha:0.96] : [UIColor clearColor];
+        // Fold build: light keys, matching the light iOS keyboard under the bar
+        self.backgroundColor = style == FoldKeyboardStyleBar ? FoldColorKeyboardBackground() : [UIColor clearColor];
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 
         UIView* container = self;
@@ -212,8 +214,13 @@ static void FoldPostStateChanged(void) {
             b.layer.cornerRadius = 7;
             b.titleLabel.adjustsFontSizeToFitWidth = YES;
             b.titleLabel.minimumScaleFactor = 0.6;
-            [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithWhite:0.7 alpha:1] forState:UIControlStateHighlighted];
+            // Keys sit on a soft shadow, like the iOS keyboard's
+            b.layer.shadowColor = [UIColor blackColor].CGColor;
+            b.layer.shadowOpacity = 0.22;
+            b.layer.shadowRadius = 0;
+            b.layer.shadowOffset = CGSizeMake(0, 1);
+            [b setTitleColor:FoldColorText() forState:UIControlStateNormal];
+            [b setTitleColor:FoldColorSecondaryText() forState:UIControlStateHighlighted];
             [b addTarget:self action:@selector(keyDown:) forControlEvents:UIControlEventTouchDown];
             [b addTarget:self action:@selector(keyUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
             [container addSubview:b];
@@ -252,6 +259,7 @@ static void FoldPostStateChanged(void) {
         for (FoldKeyButton* b in _buttons) {
             CGFloat w = unit * b.def.width;
             b.frame = CGRectMake(x, 5, w, h);
+            b.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b.bounds cornerRadius:7].CGPath;
             x += w + gap;
         }
         _scroll.contentSize = CGSizeMake(x + 6, area.size.height);
@@ -276,6 +284,7 @@ static void FoldPostStateChanged(void) {
         for (NSInteger i = start; i < end; i++) {
             CGFloat w = unit * _buttons[i].def.width;
             _buttons[i].frame = CGRectMake(x, y, w, rowH);
+            _buttons[i].layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_buttons[i].bounds cornerRadius:7].CGPath;
             _buttons[i].titleLabel.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightMedium];
             x += w + gap;
         }
@@ -292,19 +301,24 @@ static void FoldPostStateChanged(void) {
             b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
         }
 
-        UIColor* bg = [UIColor colorWithWhite:0.22 alpha:1];
+        UIColor* bg = FoldColorKey();
+        BOOL active = NO;
         b.layer.borderWidth = 0;
         if (d.kind == FoldKeyModifier) {
             int state = sFoldMods[d.vk];
-            bg = state == 0 ? [UIColor colorWithWhite:0.15 alpha:1] : [UIColor colorWithRed:0.25 green:0.45 blue:0.9 alpha:state == 2 ? 1.0 : 0.6];
+            active = state != 0;
+            // Latched for one key: accent; locked: accent with a ring
+            bg = state == 0 ? FoldColorKeySpecial() : [FoldColorAccent() colorWithAlphaComponent:state == 2 ? 1.0 : 0.8];
             b.layer.borderWidth = state == 2 ? 2 : 0;
-            b.layer.borderColor = [UIColor whiteColor].CGColor;
+            b.layer.borderColor = FoldHex(0x1D4ED8, 1).CGColor;
         } else if (d.kind == FoldKeyFn) {
-            bg = _fn ? [UIColor colorWithRed:0.25 green:0.45 blue:0.9 alpha:1] : [UIColor colorWithWhite:0.15 alpha:1];
+            active = _fn;
+            bg = _fn ? FoldColorAccent() : FoldColorKeySpecial();
         } else if (d.kind == FoldKeyAction || d.width > 1.15) {
-            bg = [UIColor colorWithWhite:0.15 alpha:1];
+            bg = FoldColorKeySpecial();
         }
         b.backgroundColor = bg;
+        [b setTitleColor:active ? [UIColor whiteColor] : FoldColorText() forState:UIControlStateNormal];
     }
 }
 

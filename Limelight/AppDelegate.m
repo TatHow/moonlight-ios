@@ -7,6 +7,10 @@
 //
 
 #import "AppDelegate.h"
+#import "Input/WatchTouchpadBridgeImpl.h"
+#if !TARGET_OS_TV
+#import "ViewControllers/FoldTheme.h"
+#endif
 
 #if !TARGET_OS_TV
 // iOS 27 requires the UIScene lifecycle for apps built with its SDK (apps that
@@ -31,6 +35,10 @@
     UIStoryboard* storyboard = [UIStoryboard storyboardWithName:storyboardName bundle:nil];
     
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
+    // Fold build: one light look everywhere (alerts and the keyboard too)
+    self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.window.tintColor = FoldColorAccent();
+    self.window.backgroundColor = FoldColorBackground();
     self.window.rootViewController = [storyboard instantiateInitialViewController];
     app.window = self.window;
     [self.window makeKeyAndVisible];
@@ -65,6 +73,10 @@ static NSString* DB_NAME = @"Limelight_iOS.sqlite";
     if (shortcut != nil) {
         _pcUuidToLoad = (NSString*)[shortcut.userInfo objectForKey:@"UUID"];
     }
+#endif
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+    // Apple Watch touchpad companion
+    [WatchTouchpadBridge start];
 #endif
     return YES;
 }

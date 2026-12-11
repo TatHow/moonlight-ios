@@ -13,12 +13,26 @@
 static const int REFERENCE_WIDTH = 1280;
 static const int REFERENCE_HEIGHT = 720;
 
+#if !TARGET_OS_TV
+// Fold build: a two-finger tap's right click waits this long, so that a
+// second two-finger tap can take it over as the keyboard gesture instead
+static const NSTimeInterval kFoldRightClickDelay = 0.3;
+#endif
+
 @implementation RelativeTouchHandler {
     CGPoint touchLocation, originalLocation;
     BOOL touchMoved;
     BOOL isDragging;
     NSTimer* dragTimer;
     NSUInteger peakTouchCount;
+    
+#if !TARGET_OS_TV
+    // A two-finger tap whose right click hasn't been sent yet
+    BOOL foldRightClickPending;
+    // ...and a new touch has started since, so it waits on that touch
+    BOOL foldRightClickHeld;
+    NSTimer* foldRightClickTimer;
+#endif
     
 #if TARGET_OS_TV
     UIGestureRecognizer* remotePressRecognizer;
@@ -51,7 +65,65 @@ static const int REFERENCE_HEIGHT = 720;
     return hypotf(originalPoint.x - currentPoint.x, originalPoint.y - currentPoint.y) >= 5;
 }
 
+#if !TARGET_OS_TV
+- (BOOL)foldHasPendingRightClick {
+    return foldRightClickPending;
+}
+
+- (void)foldCancelPendingRightClick {
+    [foldRightClickTimer invalidate];
+    foldRightClickTimer = nil;
+    foldRightClickPending = NO;
+    foldRightClickHeld = NO;
+}
+
+// Waits for the delay, unless a new touch arrives first (see touchesBegan)
+- (void)foldQueueRightClick {
+    [self foldCancelPendingRightClick];
+    foldRightClickPending = YES;
+    foldRightClickTimer = [NSTimer scheduledTimerWithTimeInterval:kFoldRightClickDelay
+                                                           target:self
+                                                         selector:@selector(foldRightClickTimerFired:)
+                                                         userInfo:nil
+                                                          repeats:NO];
+}
+
+- (void)foldRightClickTimerFired:(NSTimer*)timer {
+    foldRightClickTimer = nil;
+    if (!foldRightClickPending) {
+        return;
+    }
+    foldRightClickPending = NO;
+    foldRightClickHeld = NO;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        Log(LOG_D, @"Sending right mouse button press");
+        
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+        
+        // Wait 100 ms to simulate a real button press
+        usleep(100 * 1000);
+        
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    });
+}
+
+// The next touch turned out not to be a second two-finger tap: click now,
+// before it moves the cursor or clicks anything itself
+- (void)foldSendPendingRightClickNow {
+    if (!foldRightClickPending) {
+        return;
+    }
+    [self foldCancelPendingRightClick];
+    Log(LOG_D, @"Sending right mouse button press");
+    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+}
+#endif
+
 - (void)onDragStart:(NSTimer*)timer {
+#if !TARGET_OS_TV
+    [self foldSendPendingRightClickNow];
+#endif
     if (!touchMoved && !isDragging){
         isDragging = true;
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
@@ -59,6 +131,14 @@ static const int REFERENCE_HEIGHT = 720;
 }
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    // Hold a waiting right click until we know what this touch is
+    if (foldRightClickPending) {
+        [foldRightClickTimer invalidate];
+        foldRightClickTimer = nil;
+        foldRightClickHeld = YES;
+    }
+#endif
     touchMoved = false;
     peakTouchCount = [[event allTouches] count];
     if ([[event allTouches] count] == 1) {
@@ -85,6 +165,20 @@ static const int REFERENCE_HEIGHT = 720;
         UITouch *touch = [[event allTouches] anyObject];
         CGPoint currentLocation = [touch locationInView:view];
         
+#if !TARGET_OS_TV
+        if (foldRightClickHeld) {
+            // Keep the cursor still while this could still be the start of a
+            // second two-finger tap, then right click before moving it
+            if (![self isConfirmedMove:currentLocation from:originalLocation]) {
+                return;
+            }
+            [self foldSendPendingRightClickNow];
+        }
+        else if (foldRightClickPending) {
+            // The other finger of the tap moving on: right click where it was
+            [self foldSendPendingRightClickNow];
+        }
+#endif
         if (touchLocation.x != currentLocation.x ||
             touchLocation.y != currentLocation.y)
         {
@@ -112,8 +206,9 @@ static const int REFERENCE_HEIGHT = 720;
         }
 
         // If we've moved far enough to confirm this wasn't just human/machine error,
-        // mark it as such.
-        if ([self isConfirmedMove:firstLocation from:originalLocation]) {
+        // mark it as such. Fold build: measure the midpoint against where it
+        // started; the first finger alone is always half a finger spacing away.
+        if ([self isConfirmedMove:avgLocation from:originalLocation]) {
             touchMoved = true;
         }
         
@@ -124,11 +219,21 @@ static const int REFERENCE_HEIGHT = 720;
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
     [dragTimer invalidate];
     dragTimer = nil;
+#if !TARGET_OS_TV
+    // A touch that started after the two-finger tap ended (the tap's own
+    // second finger lifting leaves the right click waiting)
+    if (foldRightClickHeld) {
+        [self foldSendPendingRightClickNow];
+    }
+#endif
     if (isDragging) {
         isDragging = false;
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     } else if (!touchMoved) {
         if (peakTouchCount == 2) {
+#if !TARGET_OS_TV
+            [self foldQueueRightClick];
+#else
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
                 Log(LOG_D, @"Sending right mouse button press");
                 
@@ -139,6 +244,7 @@ static const int REFERENCE_HEIGHT = 720;
                 
                 LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
             });
+#endif
         } else if (peakTouchCount == 1) {
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
                 if (!self->isDragging){
@@ -173,6 +279,9 @@ static const int REFERENCE_HEIGHT = 720;
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
     [dragTimer invalidate];
     dragTimer = nil;
+#if !TARGET_OS_TV
+    [self foldSendPendingRightClickNow];
+#endif
     if (isDragging) {
         isDragging = false;
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
