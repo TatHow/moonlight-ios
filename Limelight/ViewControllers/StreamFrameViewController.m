@@ -509,10 +509,13 @@
             [weakSelf dismissHint];
         };
 
-        // Scroll strip: a thin bar along the right edge. One finger on it
+        // Scroll strip: a bar along the right edge. One finger on it
         // scrolls like two fingers anywhere else.
         _scrollStrip = [[UIView alloc] init];
         _scrollStrip.backgroundColor = FoldColorTrackpadCorner();
+        _scrollStrip.layer.cornerCurve = kCACornerCurveContinuous;
+        _scrollStrip.layer.borderWidth = 1;
+        _scrollStrip.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.1].CGColor;
         _scrollStrip.userInteractionEnabled = NO;
         _scrollStrip.accessibilityLabel = @"Scroll strip";
         [_surface addSubview:_scrollStrip];
@@ -524,7 +527,7 @@
             UIView* strip = strongSelf->_scrollStrip;
             [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
                 strip.backgroundColor = active ? FoldColorTrackpadCornerPressed() : FoldColorTrackpadCorner();
-                strip.transform = active ? CGAffineTransformMakeScale(1.6, 1) : CGAffineTransformIdentity;
+                strip.layer.borderColor = [UIColor colorWithWhite:1 alpha:(active ? 0.2 : 0.1)].CGColor;
             } completion:nil];
         };
 
@@ -533,7 +536,7 @@
         _hint.textAlignment = NSTextAlignmentCenter;
         _hint.textColor = FoldColorTertiaryText();
         _hint.font = FoldFont(13, UIFontWeightMedium);
-        _hint.text = @"Move with one finger, tap to click\nScroll with two fingers, or one finger on the right edge\nTap the corner or with two fingers to right-click\nDouble-tap with two fingers for the keyboard";
+        _hint.text = @"Move with one finger, tap to click\nScroll with two fingers, or one finger on the right bar\nTap the corner or with two fingers to right-click\nDouble-tap with two fingers for the keyboard";
         _hint.userInteractionEnabled = NO;
         [_surface addSubview:_hint];
 
@@ -747,20 +750,25 @@
     [_cornerGlyph sizeToFit];
     _cornerGlyph.center = CGPointMake(s.width - leg * 0.36, MIN(s.height - leg * 0.36, bottom - 12));
 
-    // Scroll strip: thin bar inside the right safe edge, from the top down to
-    // just above the right-click corner. Its touch area is wider than the bar.
-    CGFloat stripRight = s.width - MAX(safe.right, 0) - 8;
-    CGFloat stripTouch = 36;
+    // Scroll strip: a visible bar along the right edge, under the status
+    // strip. The zone runs from just inside the right safe edge to the screen
+    // edge; the bar takes the outer half of it. The whole bar is the touch
+    // area, from the top down to just above the right-click corner.
+    CGFloat zoneW = MAX(safe.right, 0) + 8;
+    CGFloat stripW = MAX(floor(zoneW / 2), 24);
+    CGFloat stripInset = 4;
+    CGFloat stripRight = s.width - stripInset;
+    CGFloat stripLeft = stripRight - stripW;
     CGFloat stripTop = MAX(safe.top, 0) + 16;
-    // Where the corner's slanted edge crosses the strip's right side
-    CGFloat stripBottom = MIN(s.height - leg + (s.width - stripRight), bottom) - 14;
+    // Where the corner's slanted edge crosses the bar's right side
+    CGFloat stripBottom = MIN(s.height - leg + (s.width - stripRight), bottom) - 12;
     if (stripBottom - stripTop >= 80) {
-        _surface.scrollStripFrame = CGRectMake(stripRight - stripTouch, stripTop, stripTouch, stripBottom - stripTop);
-        CGFloat barW = 4;
+        CGRect stripFrame = CGRectMake(stripLeft, stripTop, stripW, stripBottom - stripTop);
+        _surface.scrollStripFrame = stripFrame;
         _scrollStrip.hidden = NO;
         _scrollStrip.transform = CGAffineTransformIdentity;
-        _scrollStrip.frame = CGRectMake(stripRight - barW, stripTop, barW, stripBottom - stripTop);
-        _scrollStrip.layer.cornerRadius = barW / 2;
+        _scrollStrip.frame = stripFrame;
+        _scrollStrip.layer.cornerRadius = MIN(stripW / 2, 16);
     } else {
         _surface.scrollStripFrame = CGRectZero;
         _scrollStrip.hidden = YES;
