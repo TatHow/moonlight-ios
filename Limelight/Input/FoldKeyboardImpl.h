@@ -215,7 +215,7 @@ static void FoldPostStateChanged(void) {
             b.titleLabel.adjustsFontSizeToFitWidth = YES;
             b.titleLabel.minimumScaleFactor = 0.6;
             // Keys sit on a soft shadow, like the iOS keyboard's
-            b.layer.shadowColor = FoldHex(0x0F172A, 1).CGColor;
+            b.layer.shadowColor = [UIColor blackColor].CGColor;
             b.layer.shadowOpacity = 0.22;
             b.layer.shadowRadius = 0;
             b.layer.shadowOffset = CGSizeMake(0, 1);

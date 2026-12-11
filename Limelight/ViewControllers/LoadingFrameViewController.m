@@ -20,13 +20,13 @@
     // center the loading spinner
     self.loadingSpinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2);
 #if !TARGET_OS_TV
-    // Fold build: a light card with the spinner, over a soft dim
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.16];
+    // Fold build: a glass card with the spinner, over a soft dim
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
     UIView* card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 92, 92)];
-    card.backgroundColor = FoldColorCard();
     card.userInteractionEnabled = NO;
     FoldRoundCorners(card.layer, 24);
-    FoldApplyShadow(card.layer, 24, 0.14);
+    FoldAddGlass(card, 24);
+    FoldApplyShadow(card.layer, 24, 0.3);
     card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:card.bounds cornerRadius:24].CGPath;
     card.center = self.loadingSpinner.center;
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |

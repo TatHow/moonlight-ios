@@ -113,7 +113,7 @@ BOOL isCustomResolution(CGSize res) {
 
     // Fold build: settings follow the app's light look
     if (@available(iOS 13.0, tvOS 13.0, *)) {
-        self.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     }
     
     DataManager* dataMan = [[DataManager alloc] init];

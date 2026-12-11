@@ -45,9 +45,9 @@ static const int LABEL_DY = 20;
 - (id) foldInitCard {
     CGSize size = [UIComputerView foldCardSize];
     self.frame = CGRectMake(0, 0, size.width, size.height);
-    self.backgroundColor = FoldColorCard();
     FoldRoundCorners(self.layer, 20);
-    FoldApplyShadow(self.layer, 14, 0.08);
+    FoldAddGlass(self, 20);
+    FoldApplyShadow(self.layer, 14, 0.3);
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:20].CGPath;
     
     CGFloat bubble = 56;
@@ -200,7 +200,12 @@ static const int LABEL_DY = 20;
     [self addTarget:self action:@selector(addClicked) forControlEvents:UIControlEventPrimaryActionTriggered];
     
 #if !TARGET_OS_TV
-    // An outlined card with a plus
+    // An outlined card with a plus (no glass)
+    for (UIView* sub in [self.subviews copy]) {
+        if ([sub isKindOfClass:[UIVisualEffectView class]]) {
+            [sub removeFromSuperview];
+        }
+    }
     self.backgroundColor = [UIColor clearColor];
     self.layer.shadowOpacity = 0;
     _dashedBorder = [CAShapeLayer layer];

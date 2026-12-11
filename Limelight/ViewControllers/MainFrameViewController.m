@@ -825,8 +825,17 @@ static const CGFloat kFoldHostStripHeight = 200;
     if (_foldTrackpadButton != nil) {
         return _foldTrackpadButton;
     }
-    UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
-    config.baseBackgroundColor = FoldColorText();
+    // Liquid Glass capsule (iOS 26+), tinted with the accent; a filled accent
+    // capsule on older iOS
+    UIButtonConfiguration* config = nil;
+    SEL glassSel = NSSelectorFromString(@"prominentGlassButtonConfiguration");
+    if ([UIButtonConfiguration respondsToSelector:glassSel]) {
+        config = ((UIButtonConfiguration* (*)(id, SEL))[UIButtonConfiguration methodForSelector:glassSel])([UIButtonConfiguration class], glassSel);
+    }
+    if (config == nil) {
+        config = [UIButtonConfiguration filledButtonConfiguration];
+    }
+    config.baseBackgroundColor = FoldColorAccent();
     config.baseForegroundColor = [UIColor whiteColor];
     config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     config.image = FoldSymbolFallback(@[@"rectangle.and.hand.point.up.left.filled", @"rectangle.and.hand.point.up.left", @"hand.point.up.left.fill", @"cursorarrow.rays"], 16, UIImageSymbolWeightSemibold);
@@ -837,7 +846,7 @@ static const CGFloat kFoldHostStripHeight = 200;
     UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
     button.accessibilityLabel = @"Trackpad mode";
     button.accessibilityHint = @"Use this iPhone as a trackpad and keyboard for the PC, without video";
-    FoldApplyShadow(button.layer, 18, 0.22);
+    FoldApplyShadow(button.layer, 18, 0.35);
     [button addTarget:self action:@selector(foldTrackpadButtonTapped) forControlEvents:UIControlEventTouchUpInside];
     button.alpha = 0;
     button.hidden = YES;
@@ -1171,8 +1180,8 @@ static const CGFloat kFoldHostStripHeight = 200;
         return;
     }
     if (@available(iOS 13.0, *)) {
-        // Fold build: light and flat, the same color as the page under it
-        bar.barStyle = UIBarStyleDefault;
+        // Fold build: dark and flat, the same color as the page under it
+        bar.barStyle = UIBarStyleBlack;
         bar.tintColor = FoldColorText();
         UINavigationBarAppearance* appearance = [[UINavigationBarAppearance alloc] init];
         [appearance configureWithOpaqueBackground];
@@ -1742,8 +1751,8 @@ static const CGFloat kFoldHostStripHeight = 200;
     CGFloat width = cell.bounds.size.width;
     CGFloat artHeight = floor(width * 4 / 3);
     UIView* card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, artHeight)];
-    card.layer.shadowColor = FoldHex(0x0F172A, 1).CGColor;
-    card.layer.shadowOpacity = app.hidden ? 0 : 0.12;
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = app.hidden ? 0 : 0.35;
     card.layer.shadowRadius = 10;
     card.layer.shadowOffset = CGSizeMake(0, 4);
     card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:card.bounds cornerRadius:14].CGPath;
